@@ -140,7 +140,7 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    expect(find.text('API key rejected'), findsOneWidget);
+    expect(find.text('API key or site rejected'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
   });
 
@@ -449,7 +449,7 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    expect(find.text('API key rejected'), findsOneWidget);
+    expect(find.text('API key or site rejected'), findsOneWidget);
     expect(find.widgetWithText(TextButton, 'Retry'), findsOneWidget);
 
     await tester.ensureVisible(find.widgetWithText(TextButton, 'Retry'));
@@ -491,7 +491,7 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    expect(find.text('API key rejected'), findsOneWidget);
+    expect(find.text('API key or site rejected'), findsOneWidget);
     expect(find.text('Edit server'), findsNothing);
   });
 

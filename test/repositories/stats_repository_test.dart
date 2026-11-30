@@ -82,6 +82,20 @@ class GatedPlausibleApi implements PlausibleApi {
   }) async => <BreakdownRow>[];
 }
 
+/// Throws the given error for a domain, and answers for every other one.
+class _FailingApi extends FakePlausibleApi {
+  _FailingApi(this.errorsByDomain);
+
+  final Map<String, Object> errorsByDomain;
+
+  @override
+  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+    final Object? error = errorsByDomain[siteId];
+    if (error != null) throw error;
+    return super.aggregate(siteId, range);
+  }
+}
+
 Server _buildServer({String id = 'srv1'}) =>
     Server(id: id, name: 'Test server', baseUrl: Uri.parse('https://plausible.example.org'));
 
@@ -255,6 +269,54 @@ void main() {
     await ok;
 
     expect(reported, <String>['srv1']);
+  });
+
+  group('checkSite', () {
+    StatsRepository repoFailing(Map<String, Object> errorsByDomain) => StatsRepository(
+      getApiKey: (String serverId) async => 'key',
+      apiFactory: (Server server, String apiKey) => _FailingApi(errorsByDomain),
+    );
+
+    test('a site the server answers for is ok', () async {
+      final SiteCheck result = await repoFailing(
+        <String, Object>{},
+      ).checkSite(_buildServer(), 'example.com', <String>[]);
+
+      expect(result, SiteCheck.ok);
+    });
+
+    test('a 401 while another site still loads means the name is wrong', () async {
+      final SiteCheck result = await repoFailing(<String, Object>{
+        'exampel.com': const UnauthorizedException(),
+      }).checkSite(_buildServer(), 'exampel.com', <String>['example.com']);
+
+      expect(result, SiteCheck.unknownSite);
+    });
+
+    test('a 401 for every site means the key or the name', () async {
+      final SiteCheck result = await repoFailing(<String, Object>{
+        'exampel.com': const UnauthorizedException(),
+        'example.com': const UnauthorizedException(),
+      }).checkSite(_buildServer(), 'exampel.com', <String>['example.com']);
+
+      expect(result, SiteCheck.keyOrSite);
+    });
+
+    test('a 401 with no other site to compare means the key or the name', () async {
+      final SiteCheck result = await repoFailing(<String, Object>{
+        'exampel.com': const UnauthorizedException(),
+      }).checkSite(_buildServer(), 'exampel.com', <String>[]);
+
+      expect(result, SiteCheck.keyOrSite);
+    });
+
+    test('any other failure leaves the name unchecked', () async {
+      final SiteCheck result = await repoFailing(<String, Object>{
+        'example.com': const RateLimitedException(),
+      }).checkSite(_buildServer(), 'example.com', <String>[]);
+
+      expect(result, SiteCheck.unchecked);
+    });
   });
 
   test('a missing api key throws UnauthorizedException', () async {

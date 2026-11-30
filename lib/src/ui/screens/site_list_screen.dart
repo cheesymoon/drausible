@@ -99,9 +99,16 @@ class SiteListScreen extends ConsumerWidget {
   }
 
   Future<void> _showAddSiteDialog(BuildContext context, WidgetRef ref) async {
+    final List<String> knownDomains = <String>[
+      for (final Site site in ref.read(configProvider).sites)
+        if (site.serverId == server.id) site.domain,
+    ];
     final Site? site = await showDialog<Site>(
       context: context,
-      builder: (BuildContext context) => _AddSiteDialog(serverId: server.id),
+      builder: (BuildContext context) => _AddSiteDialog(
+        serverId: server.id,
+        check: (String domain) => ref.read(statsRepositoryProvider).checkSite(server, domain, knownDomains),
+      ),
     );
     if (site != null) {
       await ref.read(configProvider.notifier).addSite(site);
@@ -250,9 +257,10 @@ class _RefreshableEmptyState extends StatelessWidget {
 }
 
 class _AddSiteDialog extends StatefulWidget {
-  const _AddSiteDialog({required this.serverId});
+  const _AddSiteDialog({required this.serverId, required this.check});
 
   final String serverId;
+  final Future<SiteCheck> Function(String domain) check;
 
   @override
   State<_AddSiteDialog> createState() => _AddSiteDialogState();
@@ -264,6 +272,13 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _domainController = TextEditingController();
   final TextEditingController _displayNameController = TextEditingController();
+
+  bool _checking = false;
+
+  // The name the server just turned down and what it said. Adding that same
+  // name again goes through: the key may be fixed later.
+  String? _rejectedDomain;
+  String? _rejection;
 
   @override
   void dispose() {
@@ -283,6 +298,9 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
           children: <Widget>[
             TextFormField(
               controller: _domainController,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              enableSuggestions: false,
               decoration: const InputDecoration(
                 labelText: 'Domain',
                 hintText: 'example.com',
@@ -293,7 +311,17 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
                 helperMaxLines: 3,
               ),
               validator: _validateDomain,
+              onChanged: (_) {
+                if (_rejection != null) setState(() {});
+              },
             ),
+            if (_isRejected) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                _rejection!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
             const SizedBox(height: 16),
             TextFormField(
               controller: _displayNameController,
@@ -304,10 +332,15 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: _submit, child: const Text('Add')),
+        FilledButton(
+          onPressed: _checking ? null : () => unawaited(_submit()),
+          child: Text(_checking ? 'Checking…' : (_isRejected ? 'Add anyway' : 'Add')),
+        ),
       ],
     );
   }
+
+  bool get _isRejected => _rejection != null && _domainController.text.trim() == _rejectedDomain;
 
   String? _validateDomain(String? value) {
     final String domain = (value ?? '').trim();
@@ -318,15 +351,35 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
     return null;
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
+    final String domain = _domainController.text.trim();
+    if (!_isRejected) {
+      setState(() => _checking = true);
+      final SiteCheck result = await widget.check(domain);
+      if (!mounted) return;
+      final String? rejection = switch (result) {
+        SiteCheck.unknownSite =>
+          'This server has no site called $domain. Check the spelling in your Plausible dashboard.',
+        SiteCheck.keyOrSite =>
+          'The server turned this down. Either it has no site called $domain, or the API key is wrong. '
+              'Plausible gives the same answer for both.',
+        SiteCheck.ok || SiteCheck.unchecked => null,
+      };
+      setState(() {
+        _checking = false;
+        _rejectedDomain = domain;
+        _rejection = rejection;
+      });
+      if (rejection != null) return;
+    }
     final String displayName = _displayNameController.text.trim();
     Navigator.pop(
       context,
       Site(
         id: generateId(),
         serverId: widget.serverId,
-        domain: _domainController.text.trim(),
+        domain: domain,
         displayName: displayName.isEmpty ? null : displayName,
       ),
     );

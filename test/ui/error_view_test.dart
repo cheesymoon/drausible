@@ -25,7 +25,7 @@ void main() {
   test('a rejected key offers the server settings', () {
     final ErrorDetails details = describeError(const UnauthorizedException());
 
-    expect(details.message, 'API key rejected');
+    expect(details.message, 'API key or site rejected');
     expect(details.hint, contains('revoked'));
     expect(details.canEditServer, isTrue);
   });

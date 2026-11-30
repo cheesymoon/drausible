@@ -26,7 +26,7 @@ class UnauthorizedException extends ApiException {
   const UnauthorizedException();
 
   @override
-  String get message => 'API key rejected';
+  String get message => 'API key or site rejected';
 }
 
 class RateLimitedException extends ApiException {

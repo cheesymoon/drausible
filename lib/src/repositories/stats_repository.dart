@@ -26,6 +26,20 @@ class _CacheEntry {
   final DateTime expiresAt;
 }
 
+/// What a check before adding a site found out.
+enum SiteCheck {
+  ok,
+
+  /// The key works for another site on the server, so the name is wrong.
+  unknownSite,
+
+  /// A 401 with nothing to compare against: the key or the name is wrong.
+  keyOrSite,
+
+  /// The check itself failed, so it says nothing about the name.
+  unchecked,
+}
+
 class StatsRepository {
   StatsRepository({
     required Future<String?> Function(String serverId) getApiKey,
@@ -55,9 +69,35 @@ class StatsRepository {
   final Set<String> _reportWhenQuiet = <String>{};
 
   Future<AggregateStats> aggregate(Server server, Site site, DateRangeSel range, {bool refresh = false}) {
+    return _aggregate(server, site.domain, range, refresh: refresh);
+  }
+
+  /// Asks for today's visitors once, before a site is added. Plausible answers
+  /// a wrong key and a site it doesn't have with the same 401, so on a 401 a
+  /// site already on the server is asked too: if that one still loads, the
+  /// key is fine and the new name is what's wrong.
+  Future<SiteCheck> checkSite(Server server, String domain, Iterable<String> knownDomains) async {
+    try {
+      await _aggregate(server, domain, const DateRangeSel.day());
+      return SiteCheck.ok;
+    } on UnauthorizedException {
+      if (knownDomains.isEmpty) return SiteCheck.keyOrSite;
+      try {
+        await _aggregate(server, knownDomains.first, const DateRangeSel.day());
+        return SiteCheck.unknownSite;
+      } catch (_) {
+        return SiteCheck.keyOrSite;
+      }
+    } catch (_) {
+      // Offline, rate limited, server down: nothing learned about the name.
+      return SiteCheck.unchecked;
+    }
+  }
+
+  Future<AggregateStats> _aggregate(Server server, String domain, DateRangeSel range, {bool refresh = false}) {
     final _CacheKey key = (
       serverId: server.id,
-      siteDomain: site.domain,
+      siteDomain: domain,
       range: range,
       kind: 'aggregate',
       dimension: null,
@@ -65,7 +105,7 @@ class StatsRepository {
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
-      return api.aggregate(site.domain, range);
+      return api.aggregate(domain, range);
     });
   }
 

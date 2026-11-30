@@ -34,7 +34,9 @@ ErrorDetails describeError(Object error) => switch (error) {
   ),
   UnauthorizedException(:final String message) => ErrorDetails(
     message,
-    hint: 'The key may have been revoked, or it may belong to a different Plausible server.',
+    hint:
+        'Plausible gives the same answer for both. Check that the site is spelled as in your Plausible '
+        'dashboard, and that the key belongs to this server and hasn\'t been revoked.',
     canEditServer: true,
   ),
   RateLimitedException(:final String message) => ErrorDetails(

@@ -37,6 +37,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
   late bool _localHttps;
   late final bool _acknowledgedAtOpen;
   bool _forgetCertificate = false;
+  bool _reChecking = false;
   bool _obscureApiKey = true;
   bool _saving = false;
 
@@ -301,7 +302,10 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
       contentPadding: EdgeInsets.zero,
       title: const Text('Stats API'),
       subtitle: Text(_versionLabel(version)),
-      trailing: TextButton(onPressed: () => unawaited(_reCheck(server.id)), child: const Text('Re-check')),
+      trailing: TextButton(
+        onPressed: _reChecking ? null : () => unawaited(_reCheck(server.id)),
+        child: const Text('Re-check'),
+      ),
     );
   }
 
@@ -314,13 +318,18 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
   /// Forgets the detected version. Nothing goes out over the network here; the
   /// next stats load works it out again.
   Future<void> _reCheck(String serverId) async {
+    setState(() => _reChecking = true);
     final ConfigState config = ref.read(configProvider);
 
     // The write has to land before the invalidate: the resolver seeds itself
     // from the config it is built with, so dropping it first would only bring
     // back the version we are trying to forget. It touches the version only,
     // so an edit still being saved (a forgotten certificate) stays as it is.
-    await ref.read(configProvider.notifier).setApiVersion(serverId, ApiVersion.unknown);
+    try {
+      await ref.read(configProvider.notifier).setApiVersion(serverId, ApiVersion.unknown);
+    } finally {
+      if (mounted) setState(() => _reChecking = false);
+    }
     if (!mounted) return;
     ref.invalidate(apiVersionResolverProvider(serverId));
 
@@ -331,9 +340,11 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
       repository.evictSite(serverId, site.domain);
     }
 
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Cleared. The next stats load detects it again.')));
+    // Replaces the one from the tap before. Queued, each would wait its turn
+    // and the same line would keep coming back for minutes.
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(const SnackBar(content: Text('Cleared. The next stats load detects it again.')));
   }
 
   String? _validateApiKey(String? value) {

@@ -104,6 +104,21 @@ void main() {
     expect(find.text('Cleared. The next stats load detects it again.'), findsOneWidget);
   });
 
+  testWidgets('tapping Re-check over and over leaves one message, not a queue of them', (WidgetTester tester) async {
+    await _pump(tester, server: _server.copyWith(apiVersion: ApiVersion.v2));
+
+    for (int i = 0; i < 5; i++) {
+      await tester.tap(find.widgetWithText(TextButton, 'Re-check'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Cleared. The next stats load detects it again.'), findsOneWidget);
+
+    // One message's worth of time, and nothing comes up behind it.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Cleared. The next stats load detects it again.'), findsNothing);
+  });
+
   testWidgets('saving a different base url forgets the detected version', (WidgetTester tester) async {
     final ProviderContainer container = await _pump(tester, server: _server.copyWith(apiVersion: ApiVersion.v2));
 

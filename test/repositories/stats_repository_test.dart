@@ -293,6 +293,20 @@ void main() {
       expect(result, SiteCheck.unknownSite);
     });
 
+    test('a site loaded a moment ago is asked again, not read from the cache', () async {
+      final Map<String, Object> errors = <String, Object>{};
+      final StatsRepository repo = repoFailing(errors);
+      final Site known = _buildSite();
+      await repo.aggregate(_buildServer(), known, const DateRangeSel.day());
+
+      // The key stops working, as after a wrong one is saved.
+      errors[known.domain] = const UnauthorizedException();
+      errors['new.example'] = const UnauthorizedException();
+      final SiteCheck result = await repo.checkSite(_buildServer(), 'new.example', <String>[known.domain]);
+
+      expect(result, SiteCheck.keyOrSite);
+    });
+
     test('a 401 for every site means the key or the name', () async {
       final SiteCheck result = await repoFailing(<String, Object>{
         'exampel.com': const UnauthorizedException(),

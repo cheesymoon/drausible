@@ -307,6 +307,8 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
           children: <Widget>[
             TextFormField(
               controller: _domainController,
+              // The answer on its way is about the name as it was sent.
+              readOnly: _checking,
               keyboardType: TextInputType.url,
               autocorrect: false,
               enableSuggestions: false,
@@ -366,10 +368,13 @@ class _AddSiteDialogState extends State<_AddSiteDialog> {
     if (!_isRejected) {
       setState(() => _checking = true);
       final SiteCheck result = await widget.check(domain);
-      if (!mounted) return;
+      // Cancelled meanwhile, the dialog is still mounted while it animates
+      // out, and a pop from here would close the screen underneath.
+      if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
       final String? rejection = switch (result) {
         SiteCheck.unknownSite =>
-          'This server has no site called $domain. Check the spelling in your Plausible dashboard.',
+          'This server has no site called $domain, or this key can\'t read it. Check the spelling in your '
+              'Plausible dashboard.',
         SiteCheck.keyOrSite =>
           'The server turned this down. Either it has no site called $domain, or the API key is wrong. '
               'Plausible gives the same answer for both.',

@@ -37,6 +37,19 @@ class FakeKeyStore implements KeyStore {
 }
 
 /// Answers for example.com only; every other site gets the server's 401.
+/// Holds every answer back until [gate] opens, then answers for any site.
+class _GatedApi extends _OneSiteApi {
+  _GatedApi(this.gate);
+
+  final Future<void> gate;
+
+  @override
+  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+    await gate;
+    return AggregateStats(visitors: 0, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
+  }
+}
+
 class _OneSiteApi implements PlausibleApi {
   @override
   Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
@@ -201,6 +214,38 @@ void main() {
 
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('exampel.com'), findsOneWidget);
+  });
+
+  testWidgets('a check answered after Cancel adds nothing and leaves the list open', (WidgetTester tester) async {
+    final Completer<void> gate = Completer<void>();
+    await _pump(tester, <Override>[
+      sitePreviewProvider(_previewArgs).overrideWith((Ref ref) async => (visitors: 5, points: <TimeseriesPoint>[])),
+      statsRepositoryProvider.overrideWithValue(
+        StatsRepository(
+          getApiKey: (String serverId) async => 'key',
+          apiFactory: (Server server, String apiKey) => _GatedApi(gate.future),
+        ),
+      ),
+    ]);
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    final Finder domain = find.widgetWithText(TextFormField, 'Domain');
+    await tester.enterText(domain, 'other.example');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pump();
+
+    // The name can't change under a check that is already out.
+    expect(tester.widget<TextField>(find.descendant(of: domain, matching: find.byType(TextField))).readOnly, isTrue);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('example.com'), findsOneWidget);
+    expect(find.text('other.example'), findsNothing);
   });
 
   testWidgets('the site check goes to the server as stored now, not as the screen opened it', (

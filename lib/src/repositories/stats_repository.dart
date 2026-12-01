@@ -30,7 +30,8 @@ class _CacheEntry {
 enum SiteCheck {
   ok,
 
-  /// The key works for another site on the server, so the name is wrong.
+  /// The key works for another site on the server, so the name is wrong or
+  /// the key can't read that site.
   unknownSite,
 
   /// A 401 with nothing to compare against, so either the key or the name is
@@ -79,12 +80,14 @@ class StatsRepository {
   /// key is fine and the new name is what's wrong.
   Future<SiteCheck> checkSite(Server server, String domain, Iterable<String> knownDomains) async {
     try {
-      await _aggregate(server, domain, const DateRangeSel.day());
+      // Never from the cache: a key changed a moment ago has to be the one
+      // that gets asked.
+      await _aggregate(server, domain, const DateRangeSel.day(), refresh: true);
       return SiteCheck.ok;
     } on UnauthorizedException {
       if (knownDomains.isEmpty) return SiteCheck.keyOrSite;
       try {
-        await _aggregate(server, knownDomains.first, const DateRangeSel.day());
+        await _aggregate(server, knownDomains.first, const DateRangeSel.day(), refresh: true);
         return SiteCheck.unknownSite;
       } catch (_) {
         return SiteCheck.keyOrSite;

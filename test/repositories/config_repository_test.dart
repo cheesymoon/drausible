@@ -84,6 +84,27 @@ void main() {
     expect(repo.state.servers.single.trustedCert, isNull);
   });
 
+  test('a detected version written during an import lands on the imported servers', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final FakeKeyStore keyStore = FakeKeyStore();
+    final ConfigRepository repo = ConfigRepository(prefs: prefs, keyStore: keyStore);
+    await repo.addServer(buildServer().copyWith(trustedCert: 'ab' * 32), 'key');
+    final Server moved = buildServer().copyWith(baseUrl: Uri.parse('https://moved.example.org'));
+
+    final Future<ConfigState> importing = repo.replaceAll(
+      BackupPayload(servers: <Server>[moved], sites: <Site>[], apiKeys: <String, String>{'srv1': 'key'}),
+    );
+    final ConfigState state = await repo.setApiVersion('srv1', ApiVersion.v2);
+    await importing;
+
+    expect(state.servers.single.baseUrl, moved.baseUrl);
+    final Server stored = ConfigRepository(prefs: prefs, keyStore: keyStore).state.servers.single;
+    expect(stored.baseUrl, moved.baseUrl);
+    expect(stored.trustedCert, isNull);
+    expect(stored.apiVersion, ApiVersion.v2);
+  });
+
   test('deleteServer cascades to its sites and key', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final SharedPreferences prefs = await SharedPreferences.getInstance();

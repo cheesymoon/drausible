@@ -72,6 +72,17 @@ class ConfigRepository {
     );
   }
 
+  // An import takes many awaits, and a version probe can finish in the
+  // middle of it. Those two wait for each other, so the probe never writes
+  // back the servers the import is replacing.
+  Future<void> _lastWrite = Future<void>.value();
+
+  Future<T> _inTurn<T>(Future<T> Function() write) {
+    final Future<T> result = _lastWrite.then((_) => write());
+    _lastWrite = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   Future<void> _persist() async {
     await _persistState(_state);
   }
@@ -109,13 +120,17 @@ class ConfigRepository {
   /// stands here. A background probe holding an older copy would otherwise
   /// write back whatever the user changed meanwhile, a forgotten certificate
   /// included.
-  Future<ConfigState> setApiVersion(String serverId, ApiVersion version) async {
-    _state = ConfigState(
-      servers: <Server>[for (final Server s in _state.servers) s.id == serverId ? s.copyWith(apiVersion: version) : s],
-      sites: _state.sites,
-    );
-    await _persist();
-    return _state;
+  Future<ConfigState> setApiVersion(String serverId, ApiVersion version) {
+    return _inTurn(() async {
+      _state = ConfigState(
+        servers: <Server>[
+          for (final Server s in _state.servers) s.id == serverId ? s.copyWith(apiVersion: version) : s,
+        ],
+        sites: _state.sites,
+      );
+      await _persist();
+      return _state;
+    });
   }
 
   Future<ConfigState> deleteServer(String id) async {
@@ -174,7 +189,9 @@ class ConfigRepository {
     return BackupPayload(servers: _state.servers, sites: _state.sites, apiKeys: apiKeys);
   }
 
-  Future<ConfigState> replaceAll(BackupPayload payload) async {
+  Future<ConfigState> replaceAll(BackupPayload payload) => _inTurn(() => _replaceAll(payload));
+
+  Future<ConfigState> _replaceAll(BackupPayload payload) async {
     final Set<String> incomingServerIds = <String>{for (final Server server in payload.servers) server.id};
     final Map<String, String> incomingApiKeys = <String, String>{
       for (final MapEntry<String, String> entry in payload.apiKeys.entries)

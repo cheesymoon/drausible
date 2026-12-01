@@ -177,6 +177,77 @@ void main() {
     expect(find.text('Unencrypted connection'), findsNothing);
   });
 
+  testWidgets('https to a home network name gets a note, a public one does not', (WidgetTester tester) async {
+    await _pump(tester);
+    const String note = 'Names like box.lan';
+
+    for (final String url in <String>['https://box.lan', 'https://192.168.1.10:8443', 'https://nas']) {
+      await tester.enterText(_field('Base URL'), url);
+      await tester.pump();
+      expect(find.textContaining(note), findsOneWidget, reason: url);
+    }
+    for (final String url in <String>['https://plausible.example.org', 'http://box.lan']) {
+      await tester.enterText(_field('Base URL'), url);
+      await tester.pump();
+      expect(find.textContaining(note), findsNothing, reason: url);
+    }
+  });
+
+  testWidgets('a trusted certificate can be forgotten', (WidgetTester tester) async {
+    _tallSurface(tester);
+    final Server box = Server(id: 'srv1', name: 'Box', baseUrl: Uri.parse('https://box.lan'), trustedCert: 'ab' * 32);
+    final ProviderContainer container = await _pump(tester, server: box);
+
+    expect(find.text('Trusted certificate'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Forget'));
+    await tester.pump();
+    expect(find.text('Trusted certificate'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(container.read(configProvider).servers.single.trustedCert, isNull);
+  });
+
+  for (final (String field, String value, String? kept) in <(String, String, String?)>[
+    ('Server name', 'Home box', 'ab' * 32),
+    ('Base URL', 'https://box.lan/stats', 'ab' * 32),
+    ('Base URL', 'https://nas.lan', null),
+    ('Base URL', 'https://box.lan:8443', null),
+  ]) {
+    testWidgets('saving $value ${kept == null ? 'drops' : 'keeps'} the trusted certificate', (
+      WidgetTester tester,
+    ) async {
+      _tallSurface(tester);
+      final Server box = Server(id: 'srv1', name: 'Box', baseUrl: Uri.parse('https://box.lan'), trustedCert: 'ab' * 32);
+      final ProviderContainer container = await _pump(tester, server: box);
+
+      await tester.enterText(_field(field), value);
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+
+      final Server saved = container.read(configProvider).servers.single;
+      // The edit itself landed, so whatever happens to the certificate comes from the save.
+      expect(field == 'Base URL' ? saved.baseUrl.toString() : saved.name, value);
+      expect(saved.trustedCert, kept);
+    });
+  }
+
+  testWidgets('a port out of range is refused, and one too long to be a number too', (WidgetTester tester) async {
+    await _pump(tester);
+
+    for (final (String url, String message) in <(String, String)>[
+      ('https://box.lan:65979', 'Use a port from 1 to 65535'),
+      ('https://box.lan:-1', 'Use a port from 1 to 65535'),
+      ('https://box.lan:99999999999999999999', 'Enter a valid http or https URL'),
+    ]) {
+      await tester.enterText(_field('Base URL'), url);
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+
+      expect(find.text(message), findsOneWidget, reason: url);
+    }
+  });
+
   testWidgets('a server already stored on http opens acknowledged', (WidgetTester tester) async {
     _tallSurface(tester);
     final Server lan = Server(id: 'srv1', name: 'LAN box', baseUrl: Uri.parse('http://192.168.1.10:8000'));

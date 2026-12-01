@@ -36,14 +36,17 @@ Site _siteById(ConfigState config, String siteId) =>
 /// One http.Client per server, rebuilt (and the old one closed) whenever that
 /// server's transport changes.
 final ProviderFamily<http.Client, String> httpClientProvider = Provider.family<http.Client, String>((ref, serverId) {
-  // Narrowed to the proxy on purpose, since it is all buildClientFor reads.
-  // Watching the whole Server would close this client when a rename, or a
-  // freshly probed api version, is written, and IOClient.close() aborts the
-  // requests it still has in flight.
-  final ProxyConfig? proxy = ref.watch(
-    configProvider.select((ConfigState config) => _serverById(config, serverId).proxy),
+  // Narrowed to the address, proxy and trusted certificate on purpose, since
+  // they are all buildClientFor reads. Watching the whole Server would close this
+  // client when a rename, or a freshly probed api version, is written, and
+  // IOClient.close() aborts the requests it still has in flight.
+  final (Uri, ProxyConfig?, String?) transport = ref.watch(
+    configProvider.select((ConfigState config) {
+      final Server server = _serverById(config, serverId);
+      return (server.baseUrl, server.proxy, server.trustedCert);
+    }),
   );
-  final http.Client client = buildClientFor(proxy);
+  final http.Client client = buildClientFor(transport.$1, transport.$2, trustedCert: transport.$3);
   ref.onDispose(client.close);
   return client;
 });
@@ -88,7 +91,10 @@ final Provider<StatsRepository> statsRepositoryProvider = Provider<StatsReposito
 
   return StatsRepository(
     getApiKey: ref.read(configProvider.notifier).getApiKey,
-    apiFactory: (Server server, String apiKey) {
+    apiFactory: (Server loaded, String apiKey) {
+      // The load may have started before an edit to the address. The client
+      // is built for the server as stored now, so the request goes there too.
+      final Server server = _serverOrNull(ref.read(configProvider), loaded.id) ?? loaded;
       final http.Client client = ref.read(httpClientProvider(server.id));
       return PlausibleApiWithFallback(
         client,
@@ -117,7 +123,7 @@ final Provider<StatsRepository> statsRepositoryProvider = Provider<StatsReposito
       unawaited(
         ref
             .read(configProvider.notifier)
-            .updateServer(current.copyWith(apiVersion: detected))
+            .setApiVersion(server.id, detected)
             .whenComplete(() => persisting.remove(server.id))
             // A failed write is a no-op, not something to raise: nothing has
             // been shown to the user yet, and the next probe derives the same

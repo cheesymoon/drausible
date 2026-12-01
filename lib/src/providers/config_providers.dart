@@ -43,6 +43,11 @@ class ConfigNotifier extends Notifier<ConfigState> {
     state = await repository.updateServer(server, apiKey: apiKey);
   }
 
+  Future<void> setApiVersion(String serverId, ApiVersion version) async {
+    final ConfigRepository repository = await _repository;
+    state = await repository.setApiVersion(serverId, version);
+  }
+
   Future<void> deleteServer(String id) async {
     final ConfigRepository repository = await _repository;
     state = await repository.deleteServer(id);

@@ -51,6 +51,38 @@ void main() {
       expect(updated.proxy, isNull);
       expect(updated.baseUrl, server.baseUrl);
     });
+
+    test('keeps a trusted certificate through json, and copyWith can clear it', () {
+      final Server server = Server(
+        id: 'id1',
+        name: 'Home box',
+        baseUrl: Uri.parse('https://box.lan'),
+        trustedCert: 'ab' * 32,
+      );
+
+      final Server decoded = Server.fromJson(server.toJson());
+
+      expect(decoded.trustedCert, 'ab' * 32);
+      expect(decoded, server);
+      expect(decoded.copyWith(name: 'renamed').trustedCert, 'ab' * 32);
+      expect(decoded.copyWith(clearTrustedCert: true).trustedCert, isNull);
+    });
+
+    test('a malformed fingerprint in stored or imported json is no trust at all', () {
+      for (final Object bad in <Object>['ab', 'AB' * 32, 'zz' * 32, 42]) {
+        final Map<String, dynamic> json = Server(id: 'id1', name: 'n', baseUrl: Uri.parse('https://a.example')).toJson()
+          ..['trustedCert'] = bad;
+
+        expect(Server.fromJson(json).trustedCert, isNull, reason: '$bad');
+      }
+    });
+
+    test('a server stored before certificates could be trusted has none', () {
+      final Map<String, dynamic> json = Server(id: 'id1', name: 'n', baseUrl: Uri.parse('https://a.example')).toJson()
+        ..remove('trustedCert');
+
+      expect(Server.fromJson(json).trustedCert, isNull);
+    });
   });
 
   group('ApiVersion', () {

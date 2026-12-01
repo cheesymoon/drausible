@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../api/http_client_factory.dart';
 import '../../models/id.dart';
 import '../../models/server.dart';
 import '../../models/site.dart';
@@ -11,6 +12,7 @@ import '../../providers/config_providers.dart';
 import '../../providers/stats_providers.dart';
 import '../../repositories/config_repository.dart';
 import '../../repositories/stats_repository.dart';
+import '../widgets/certificate_dialog.dart';
 
 /// Create mode when server is null, edit mode (prefilled) otherwise.
 class ServerEditScreen extends ConsumerStatefulWidget {
@@ -32,7 +34,9 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
 
   late bool _useProxy;
   late bool _insecure;
+  late bool _localHttps;
   late final bool _acknowledgedAtOpen;
+  bool _forgetCertificate = false;
   bool _obscureApiKey = true;
   bool _saving = false;
 
@@ -53,6 +57,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
     // A server already stored on http was acknowledged when it was added.
     // Renaming it shouldn't mean ticking the box a second time.
     _acknowledgedAtOpen = _insecure;
+    _localHttps = _isLocalHttps(_urlController.text);
     _urlController.addListener(_onUrlChanged);
   }
 
@@ -88,6 +93,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
               validator: _validateUrl,
             ),
             if (_insecure) ...<Widget>[const SizedBox(height: 12), _buildInsecureWarning()],
+            if (_localHttps) ...<Widget>[const SizedBox(height: 12), _buildLocalHttpsNote()],
             const SizedBox(height: 16),
             TextFormField(
               controller: _apiKeyController,
@@ -138,6 +144,8 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
               ),
             ],
             if (_isEditing) _buildApiVersionRow(),
+            if (widget.server?.trustedCert case final String fingerprint when !_forgetCertificate)
+              _buildTrustedCertificateRow(fingerprint),
             const SizedBox(height: 24),
             FilledButton(onPressed: _saving ? null : () => unawaited(_save()), child: const Text('Save')),
           ],
@@ -148,13 +156,57 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
 
   void _onUrlChanged() {
     final bool insecure = _isInsecure(_urlController.text);
-    if (insecure != _insecure) setState(() => _insecure = insecure);
+    final bool localHttps = _isLocalHttps(_urlController.text);
+    if (insecure != _insecure || localHttps != _localHttps) {
+      setState(() {
+        _insecure = insecure;
+        _localHttps = localHttps;
+      });
+    }
+  }
+
+  /// https to a name no public certificate authority signs for: a bare IP, a
+  /// single-label name, or one of the usual home network suffixes.
+  static bool _isLocalHttps(String url) {
+    final Uri? uri = _parseUrl(url.trim());
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return false;
+    final String host = uri.host.toLowerCase();
+    if (InternetAddress.tryParse(host) != null || !host.contains('.')) return true;
+    return const <String>['.lan', '.local', '.home', '.internal', '.localdomain', '.home.arpa'].any(host.endsWith);
+  }
+
+  Widget _buildLocalHttpsNote() {
+    final ThemeData theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Icon(Icons.info_outline, size: 16, color: theme.colorScheme.onSurfaceVariant),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'Names like box.lan and bare IP addresses rarely have a certificate this phone trusts. If this '
+            'one is self-signed, the app shows it to you when you open one of its sites, and you can trust it there.',
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTrustedCertificateRow(String fingerprint) {
+    final String shortened = formatFingerprint(fingerprint.substring(0, 16));
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Trusted certificate'),
+      subtitle: Text('$shortened…', style: const TextStyle(fontFamily: 'monospace')),
+      trailing: TextButton(onPressed: () => setState(() => _forgetCertificate = true), child: const Text('Forget')),
+    );
   }
 
   /// Tor encrypts and authenticates the hop itself, so plain http to a .onion
   /// host is not the cleartext problem this warns about.
   static bool _isInsecure(String url) {
-    final Uri? uri = Uri.tryParse(url.trim());
+    final Uri? uri = _parseUrl(url.trim());
     if (uri == null || uri.scheme != 'http') return false;
     return !uri.host.toLowerCase().endsWith('.onion');
   }
@@ -263,12 +315,12 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
   /// next stats load works it out again.
   Future<void> _reCheck(String serverId) async {
     final ConfigState config = ref.read(configProvider);
-    final Server current = config.servers.firstWhere((Server s) => s.id == serverId, orElse: () => widget.server!);
 
     // The write has to land before the invalidate: the resolver seeds itself
     // from the config it is built with, so dropping it first would only bring
-    // back the version we are trying to forget.
-    await ref.read(configProvider.notifier).updateServer(current.copyWith(apiVersion: ApiVersion.unknown));
+    // back the version we are trying to forget. It touches the version only,
+    // so an edit still being saved (a forgotten certificate) stays as it is.
+    await ref.read(configProvider.notifier).setApiVersion(serverId, ApiVersion.unknown);
     if (!mounted) return;
     ref.invalidate(apiVersionResolverProvider(serverId));
 
@@ -289,13 +341,29 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
     return (value == null || value.isEmpty) ? 'Enter an API key' : null;
   }
 
+  /// Null for anything Uri can't make sense of. That includes a port too long
+  /// to be a number, which Uri.tryParse accepts and .port then throws on.
+  static Uri? _parseUrl(String text) {
+    try {
+      final Uri? uri = Uri.tryParse(text);
+      uri?.port;
+      return uri;
+    } on FormatException {
+      return null;
+    }
+  }
+
   String? _validateUrl(String? value) {
     final String text = (value ?? '').trim();
     if (text.isEmpty) return 'Enter a base URL';
-    final Uri? uri = Uri.tryParse(text);
+    final Uri? uri = _parseUrl(text);
     if (uri == null || !uri.isAbsolute || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
       return 'Enter a valid http or https URL';
     }
+    // Uri takes any number, negative ones too. Outside 0-65535 a SOCKS proxy
+    // wraps it around to another port, whose certificate would then be
+    // offered under this one.
+    if (uri.port < 0 || uri.port > 65535) return 'Use a port from 1 to 65535';
     if (uri.host.toLowerCase().endsWith('.onion') && !_useProxy) {
       return 'Tor (.onion) addresses need the SOCKS5 proxy turned on';
     }
@@ -333,6 +401,13 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
         proxy: proxy,
         clearProxy: proxy == null,
         apiVersion: hostChanged ? ApiVersion.unknown : null,
+        // Trust was given to one certificate on one https host and port. A
+        // new path on the same one keeps it.
+        clearTrustedCert:
+            baseUrl.scheme != existing.baseUrl.scheme ||
+            baseUrl.host != existing.baseUrl.host ||
+            effectivePort(baseUrl) != effectivePort(existing.baseUrl) ||
+            _forgetCertificate,
       );
       await notifier.updateServer(server, apiKey: apiKey);
       // The resolver holds the old host's answer in memory for the app's

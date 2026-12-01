@@ -105,6 +105,19 @@ class ConfigRepository {
     return _state;
   }
 
+  /// Changes the detected API version and nothing else, on the record as it
+  /// stands here. A background probe holding an older copy would otherwise
+  /// write back whatever the user changed meanwhile, a forgotten certificate
+  /// included.
+  Future<ConfigState> setApiVersion(String serverId, ApiVersion version) async {
+    _state = ConfigState(
+      servers: <Server>[for (final Server s in _state.servers) s.id == serverId ? s.copyWith(apiVersion: version) : s],
+      sites: _state.sites,
+    );
+    await _persist();
+    return _state;
+  }
+
   Future<ConfigState> deleteServer(String id) async {
     await _keyStore.delete(_apiKeyKey(id));
     _state = ConfigState(

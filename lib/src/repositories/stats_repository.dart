@@ -33,7 +33,8 @@ enum SiteCheck {
   /// The key works for another site on the server, so the name is wrong.
   unknownSite,
 
-  /// A 401 with nothing to compare against: the key or the name is wrong.
+  /// A 401 with nothing to compare against, so either the key or the name is
+  /// wrong.
   keyOrSite,
 
   /// The check itself failed, so it says nothing about the name.
@@ -74,7 +75,7 @@ class StatsRepository {
 
   /// Asks for today's visitors once, before a site is added. Plausible answers
   /// a wrong key and a site it doesn't have with the same 401, so on a 401 a
-  /// site already on the server is asked too: if that one still loads, the
+  /// site already on the server is asked too. If that one still loads, the
   /// key is fine and the new name is what's wrong.
   Future<SiteCheck> checkSite(Server server, String domain, Iterable<String> knownDomains) async {
     try {
@@ -89,7 +90,8 @@ class StatsRepository {
         return SiteCheck.keyOrSite;
       }
     } catch (_) {
-      // Offline, rate limited, server down: nothing learned about the name.
+      // Offline, rate limited or the server is down. That says nothing about
+      // the name.
       return SiteCheck.unchecked;
     }
   }

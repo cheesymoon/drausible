@@ -202,4 +202,39 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('exampel.com'), findsOneWidget);
   });
+
+  testWidgets('the site check goes to the server as stored now, not as the screen opened it', (
+    WidgetTester tester,
+  ) async {
+    final List<Uri> askedAt = <Uri>[];
+    await _pump(tester, <Override>[
+      sitePreviewProvider(_previewArgs).overrideWith((Ref ref) async => (visitors: 5, points: <TimeseriesPoint>[])),
+      statsRepositoryProvider.overrideWithValue(
+        StatsRepository(
+          getApiKey: (String serverId) async => 'key',
+          apiFactory: (Server server, String apiKey) {
+            askedAt.add(server.baseUrl);
+            return _OneSiteApi();
+          },
+        ),
+      ),
+    ]);
+    final ProviderContainer container = ProviderScope.containerOf(tester.element(find.byType(SiteListScreen)));
+    await container
+        .read(configProvider.notifier)
+        .updateServer(_server.copyWith(baseUrl: Uri.parse('https://stats.example.net')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    // A name the server turns down keeps the dialog open and adds no row, so
+    // no new preview asks anything: every request here is the check's.
+    await tester.enterText(find.widgetWithText(TextFormField, 'Domain'), 'exampel.com');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('This server has no site called exampel.com'), findsOneWidget);
+    expect(askedAt, isNotEmpty);
+    expect(askedAt, everyElement(Uri.parse('https://stats.example.net')));
+  });
 }

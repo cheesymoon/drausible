@@ -32,6 +32,18 @@ ErrorDetails describeError(Object error) => switch (error) {
     hint: 'Check the server URL, and that this phone can reach it.',
     canEditServer: true,
   ),
+  UntrustedCertificateException(replacesTrusted: true, :final String message) => ErrorDetails(
+    message,
+    hint:
+        'It no longer matches the one you trusted. If you didn\'t replace it on the server, someone may be '
+        'intercepting the connection.',
+  ),
+  UntrustedCertificateException(:final String message) => ErrorDetails(
+    message,
+    hint:
+        'The phone can\'t verify it. It may be self-signed, expired or made out for another name. Trust it '
+        'only if its fingerprint matches the one on your server.',
+  ),
   UnauthorizedException(:final String message) => ErrorDetails(
     message,
     hint:
@@ -56,13 +68,16 @@ ErrorDetails describeError(Object error) => switch (error) {
 
 /// Fills the page, for an overview that failed as a whole.
 class ErrorView extends StatelessWidget {
-  const ErrorView({required this.error, required this.onRetry, this.onEditServer, super.key});
+  const ErrorView({required this.error, required this.onRetry, this.onEditServer, this.onReviewCertificate, super.key});
 
   final Object error;
   final VoidCallback onRetry;
 
   /// Null when there is no server left to open.
   final VoidCallback? onEditServer;
+
+  /// Opens the certificate a handshake was refused over, so it can be trusted.
+  final void Function(UntrustedCertificateException error)? onReviewCertificate;
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +104,8 @@ class ErrorView extends StatelessWidget {
             FilledButton(onPressed: onRetry, child: const Text('Retry')),
             if (details.canEditServer && onEditServer != null)
               TextButton(onPressed: onEditServer, child: const Text('Edit server')),
+            if (error case final UntrustedCertificateException untrusted when onReviewCertificate != null)
+              TextButton(onPressed: () => onReviewCertificate!(untrusted), child: const Text('Review certificate')),
           ],
         ),
       ),

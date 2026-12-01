@@ -107,7 +107,16 @@ class SiteListScreen extends ConsumerWidget {
       context: context,
       builder: (BuildContext context) => _AddSiteDialog(
         serverId: server.id,
-        check: (String domain) => ref.read(statsRepositoryProvider).checkSite(server, domain, knownDomains),
+        // This screen holds the server as it was opened. It may have been
+        // edited since (a new address, a trusted certificate), so the check
+        // goes to the one stored now.
+        check: (String domain) => ref
+            .read(statsRepositoryProvider)
+            .checkSite(
+              ref.read(configProvider).servers.firstWhere((Server s) => s.id == server.id, orElse: () => server),
+              domain,
+              knownDomains,
+            ),
       ),
     );
     if (site != null) {

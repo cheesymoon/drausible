@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../api/api_exception.dart';
+import '../../api/http_client_factory.dart';
 import '../../models/date_range.dart';
 import '../../models/server.dart';
 import '../../models/site.dart';
@@ -13,6 +15,7 @@ import '../../models/stats.dart';
 import '../../providers/config_providers.dart';
 import '../../providers/stats_providers.dart';
 import '../../util/countries.dart';
+import '../widgets/certificate_dialog.dart';
 import '../widgets/error_view.dart';
 import 'server_edit_screen.dart';
 
@@ -80,6 +83,25 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     );
   }
 
+  Future<void> _reviewCertificate(UntrustedCertificateException certificate) async {
+    final bool trusted = await showCertificateDialog(context, certificate);
+    if (!trusted || !mounted) return;
+    final Server? server = _serverOrNull();
+    // The error on screen may be from before the address was edited, and the
+    // certificate belongs to the address it came from.
+    if (server == null ||
+        server.baseUrl.scheme != 'https' ||
+        server.baseUrl.host != certificate.host ||
+        effectivePort(server.baseUrl) != certificate.port) {
+      return;
+    }
+    // The new client this builds is what the refetch goes out on.
+    await ref.read(configProvider.notifier).updateServer(server.copyWith(trustedCert: certificate.fingerprint));
+    if (!mounted) return;
+    ref.invalidate(breakdownProvider);
+    ref.invalidate(overviewProvider(_args));
+  }
+
   @override
   Widget build(BuildContext context) {
     final AsyncValue<OverviewData> overview = ref.watch(overviewProvider(_args));
@@ -124,6 +146,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   // Deleting a server from under an open dashboard leaves the
                   // edit shortcut with nothing to open.
                   onEditServer: _serverOrNull() == null ? null : _editServer,
+                  onReviewCertificate: _serverOrNull() == null
+                      ? null
+                      : (UntrustedCertificateException certificate) => unawaited(_reviewCertificate(certificate)),
                 ),
               ),
             ],

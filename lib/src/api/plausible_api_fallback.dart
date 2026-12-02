@@ -121,17 +121,18 @@ class PlausibleApiWithFallback implements PlausibleApi {
   }
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
   }) async {
     final ApiVersion version = await _resolver.resolve(() => _probe(siteId));
     if (version == ApiVersion.v1) {
-      return _watchForV1Gone(() => _v1.breakdown(siteId, range, dimension, limit: limit));
+      return _watchForV1Gone(() => _v1.breakdown(siteId, range, dimension, limit: limit, page: page));
     }
-    return _v2.breakdown(siteId, range, dimension, limit: limit);
+    return _v2.breakdown(siteId, range, dimension, limit: limit, page: page);
   }
 
   /// Asks each route the cheapest question it accepts. This is "is this

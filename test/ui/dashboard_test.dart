@@ -22,9 +22,20 @@ const String _siteId = 'site1';
 /// belongs to. The other tests leave it empty, which is what a server deleted
 /// under an open dashboard looks like.
 class _StoredConfig extends ConfigNotifier {
+  _StoredConfig({this.apiVersion = ApiVersion.unknown});
+
+  final ApiVersion apiVersion;
+
   @override
   ConfigState build() => ConfigState(
-    servers: <Server>[Server(id: _serverId, name: 'My server', baseUrl: Uri.parse('https://plausible.example.org'))],
+    servers: <Server>[
+      Server(
+        id: _serverId,
+        name: 'My server',
+        baseUrl: Uri.parse('https://plausible.example.org'),
+        apiVersion: apiVersion,
+      ),
+    ],
   );
 }
 
@@ -166,14 +177,28 @@ void main() {
     BreakdownDimension dimension,
   ) => (serverId: _serverId, siteId: _siteId, range: args30.range, dimension: dimension);
 
-  List<BreakdownRow> fakeRows(List<(String, int)> entries) => <BreakdownRow>[
-    for (final (String name, int visitors) in entries) BreakdownRow(name: name, visitors: visitors),
-  ];
+  BreakdownResult fakeRows(List<(String, int)> entries, {bool hasMore = false}) => BreakdownResult(
+    rows: <BreakdownRow>[
+      for (final (String name, int visitors) in entries) BreakdownRow(name: name, visitors: visitors),
+    ],
+    hasMore: hasMore,
+  );
+
+  /// Picks a report from a tab's menu, which shows [current] until then.
+  Future<void> pickReport(WidgetTester tester, String current, String report) async {
+    await tester.ensureVisible(find.text(current));
+    await tester.tap(find.text(current));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(report).last);
+    await tester.pumpAndSettle();
+  }
 
   testWidgets('the realtime badge shows the current visitor count', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
       realtimeProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) => Stream<int>.value(23)),
     ]);
     // The dot pulses forever once a value arrives, so pumpAndSettle would
@@ -190,7 +215,9 @@ void main() {
     addTearDown(live.close);
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
       realtimeProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) => live.stream),
     ]);
     live.add(23);
@@ -224,7 +251,9 @@ void main() {
   testWidgets('the Countries tab renders a flag and the full country name', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
       breakdownProvider(
         breakdownArgs(BreakdownDimension.country),
       ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('DE', 120)])),
@@ -306,10 +335,12 @@ void main() {
     expect(tester.getSize(find.byKey(breakdownTabContentKey)).height, greaterThanOrEqualTo(190.0));
   });
 
-  testWidgets('switching the Devices SegmentedButton queries the matching dimension', (WidgetTester tester) async {
+  testWidgets('picking a report from the Devices menu queries the matching dimension', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
       breakdownProvider(
         breakdownArgs(BreakdownDimension.device),
       ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Desktop', 500)])),
@@ -324,9 +355,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Desktop'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Browser'));
-    await tester.tap(find.text('Browser'));
-    await tester.pumpAndSettle();
+    await pickReport(tester, 'Device types', 'Browsers');
 
     expect(find.text('Firefox'), findsOneWidget);
     expect(find.text('Desktop'), findsNothing);
@@ -335,17 +364,19 @@ void main() {
   testWidgets('a flick over the switch row still moves to the next tab', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
       breakdownProvider(
         breakdownArgs(BreakdownDimension.source),
       ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Hacker News', 90)])),
     ]);
     await tester.pumpAndSettle();
 
-    // The row scrolls sideways only once it overflows, which it doesn't here,
-    // so the flick has to reach the tab switcher underneath.
-    await tester.ensureVisible(find.text('Top'));
-    await tester.fling(find.text('Top'), const Offset(-300, 0), 1000);
+    // Neither the menu nor a row of segments takes a sideways drag for
+    // itself, so the flick has to reach the tab switcher underneath.
+    await tester.ensureVisible(find.text('Top pages'));
+    await tester.fling(find.text('Top pages'), const Offset(-300, 0), 1000);
     await tester.pumpAndSettle();
 
     expect(find.text('Hacker News'), findsOneWidget);
@@ -367,14 +398,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/blog'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Entry'));
-    await tester.tap(find.text('Entry'));
-    await tester.pumpAndSettle();
+    await pickReport(tester, 'Top pages', 'Entry pages');
     expect(find.text('/landing'), findsOneWidget);
     expect(find.text('/blog'), findsNothing);
 
-    await tester.tap(find.text('Exit'));
-    await tester.pumpAndSettle();
+    await pickReport(tester, 'Entry pages', 'Exit pages');
     expect(find.text('/checkout/done'), findsOneWidget);
     expect(find.text('/landing'), findsNothing);
   });
@@ -382,7 +410,9 @@ void main() {
   testWidgets('the Sources tab switches to a UTM breakdown', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
       breakdownProvider(
         breakdownArgs(BreakdownDimension.source),
       ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Hacker News', 90)])),
@@ -397,9 +427,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Hacker News'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Campaign'));
-    await tester.tap(find.text('Campaign'));
-    await tester.pumpAndSettle();
+    await pickReport(tester, 'All sources', 'UTM campaigns');
 
     expect(find.text('spring_sale'), findsOneWidget);
     expect(find.text('Hacker News'), findsNothing);
@@ -420,9 +448,7 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('Exit'));
-    await tester.tap(find.text('Exit'));
-    await tester.pumpAndSettle();
+    await pickReport(tester, 'Top pages', 'Exit pages');
     expect(find.text('/checkout/done'), findsOneWidget);
 
     // Sources opens on its own first option, not on the third one.
@@ -435,6 +461,173 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/blog'), findsOneWidget);
     expect(find.text('/checkout/done'), findsNothing);
+  });
+
+  testWidgets('a v1 server gets the short switch, without the reports it lacks', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v1)),
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.entryPage),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/landing', 300)])),
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SegmentedButton<BreakdownDimension>), findsOneWidget);
+    expect(find.text('Top pages'), findsNothing);
+    expect(find.text('Scroll'), findsNothing);
+
+    await tester.ensureVisible(find.text('Entry'));
+    await tester.tap(find.text('Entry'));
+    await tester.pumpAndSettle();
+    expect(find.text('/landing'), findsOneWidget);
+  });
+
+  testWidgets('a v1 server is never asked about regions', (WidgetTester tester) async {
+    int asked = 0;
+    await _pump(tester, <Override>[
+      configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v1)),
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.country),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('DE', 120)])),
+      placesSupportedProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) async {
+        asked++;
+        return true;
+      }),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Countries'));
+    await tester.tap(find.text('Countries'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('🇩🇪 Germany'), findsOneWidget);
+    expect(find.text('Regions'), findsNothing);
+    expect(asked, 0);
+  });
+
+  testWidgets('the Countries tab has no switch on a server without regions', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.country),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('DE', 120)])),
+      placesSupportedProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) async => false),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Countries'));
+    await tester.tap(find.text('Countries'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('🇩🇪 Germany'), findsOneWidget);
+    expect(find.text('Regions'), findsNothing);
+    expect(find.byType(SegmentedButton<BreakdownDimension>), findsNothing);
+  });
+
+  testWidgets('the Countries tab switches to regions on a server that has them', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.country),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('DE', 120)])),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.region),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Bavaria', 70)])),
+      placesSupportedProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) async => true),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Countries'));
+    await tester.tap(find.text('Countries'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Regions'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bavaria'), findsOneWidget);
+    expect(find.text('🇩🇪 Germany'), findsNothing);
+  });
+
+  testWidgets('scroll depth and time on page show their own number instead of visitors', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+      breakdownProvider(breakdownArgs(BreakdownDimension.scrollDepth)).overrideWith(
+        (Ref ref) async => BreakdownResult(
+          rows: <BreakdownRow>[
+            BreakdownRow(name: '/blog', visitors: 812, metric: 63),
+            BreakdownRow(name: '/empty', visitors: 4),
+          ],
+          hasMore: false,
+        ),
+      ),
+      breakdownProvider(breakdownArgs(BreakdownDimension.timeOnPage)).overrideWith(
+        (Ref ref) async => BreakdownResult(
+          rows: <BreakdownRow>[BreakdownRow(name: '/blog', visitors: 812, metric: 95)],
+          hasMore: false,
+        ),
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    await pickReport(tester, 'Top pages', 'Scroll depth');
+    expect(find.text('63%'), findsOneWidget);
+    // A page with nothing measured, rather than a zero that was never sent.
+    expect(find.text('–'), findsOneWidget);
+    expect(find.text(NumberFormat.compact().format(812)), findsNothing);
+
+    await pickReport(tester, 'Scroll depth', 'Time on page');
+    expect(find.text('1m 35s'), findsOneWidget);
+  });
+
+  testWidgets('Show more appears only when there is more, and opens the full list', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)], hasMore: true)),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.source),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Hacker News', 90)])),
+      breakdownListProvider((
+        serverId: _serverId,
+        siteId: _siteId,
+        range: args30.range,
+        dimension: BreakdownDimension.page,
+        page: 1,
+      )).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812), ('/deep/page', 3)])),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Show more'));
+    await tester.tap(find.text('Show more'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('example.com · 30 days'), findsOneWidget);
+    expect(find.text('/deep/page'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sources'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hacker News'), findsOneWidget);
+    expect(find.text('Show more'), findsNothing);
   });
 
   testWidgets('a breakdown error shows a one-line message and a retry that recovers', (WidgetTester tester) async {
@@ -498,7 +691,9 @@ void main() {
   testWidgets('an all-zero range explains that the domain has to match', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _zeroOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
     ]);
     await tester.pumpAndSettle();
 
@@ -508,7 +703,9 @@ void main() {
   testWidgets('any traffic at all keeps the empty-data hint away', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
-      breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith((Ref ref) async => <BreakdownRow>[]),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
     ]);
     await tester.pumpAndSettle();
 

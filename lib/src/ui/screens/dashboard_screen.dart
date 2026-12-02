@@ -13,10 +13,13 @@ import '../../models/server.dart';
 import '../../models/site.dart';
 import '../../models/stats.dart';
 import '../../providers/config_providers.dart';
+import '../../repositories/config_repository.dart';
 import '../../providers/stats_providers.dart';
-import '../../util/countries.dart';
+import '../../util/format.dart';
+import '../widgets/breakdown_rows.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/error_view.dart';
+import 'breakdown_screen.dart';
 import 'server_edit_screen.dart';
 
 typedef _OverviewArgs = ({String serverId, String siteId, DateRangeSel range});
@@ -119,6 +122,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ref.read(statsRepositoryProvider).evictSite(widget.serverId, domain);
           // Whole family: the visible breakdown tab must refetch too.
           ref.invalidate(breakdownProvider);
+          // Only a failed one. An answer stands for as long as the app runs.
+          final placesSupported = placesSupportedProvider((serverId: widget.serverId, siteId: widget.siteId));
+          // Nor one that is already being asked again.
+          if (ref.exists(placesSupported)) {
+            final AsyncValue<bool> supported = ref.read(placesSupported);
+            if (supported.hasError && !supported.isLoading) ref.invalidate(placesSupported);
+          }
           return ref.refresh(overviewProvider(_args).future);
         },
         child: SingleChildScrollView(
@@ -137,8 +147,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 // for it. A genuine first load has no value to keep, so it
                 // still gets the skeleton.
                 skipLoadingOnReload: true,
-                data: (OverviewData data) =>
-                    _DashboardBody(serverId: widget.serverId, siteId: widget.siteId, data: data, range: _range),
+                data: (OverviewData data) => _DashboardBody(
+                  serverId: widget.serverId,
+                  siteId: widget.siteId,
+                  siteTitle: widget.title,
+                  data: data,
+                  range: _range,
+                ),
                 loading: () => const _DashboardSkeleton(),
                 error: (Object error, StackTrace stackTrace) => ErrorView(
                   error: error,
@@ -214,10 +229,17 @@ class _RangeSelector extends StatelessWidget {
 }
 
 class _DashboardBody extends StatelessWidget {
-  const _DashboardBody({required this.serverId, required this.siteId, required this.data, required this.range});
+  const _DashboardBody({
+    required this.serverId,
+    required this.siteId,
+    required this.siteTitle,
+    required this.data,
+    required this.range,
+  });
 
   final String serverId;
   final String siteId;
+  final String siteTitle;
   final OverviewData data;
   final DateRangeSel range;
 
@@ -234,7 +256,7 @@ class _DashboardBody extends StatelessWidget {
         _TimeseriesChart(points: data.timeseries, range: range),
         if (nothingAtAll) ...<Widget>[const SizedBox(height: 12), const _EmptyRangeHint()],
         const SizedBox(height: 24),
-        _BreakdownTabs(serverId: serverId, siteId: siteId, range: range),
+        _BreakdownTabs(serverId: serverId, siteId: siteId, siteTitle: siteTitle, range: range),
       ],
     );
   }
@@ -298,7 +320,7 @@ class _MetricGrid extends StatelessWidget {
             _MetricCard(label: 'Bounce rate', value: '${stats.bounceRate.round()}%', tone: _CardTone.primary),
             _MetricCard(
               label: 'Visit duration',
-              value: _formatDuration(stats.visitDurationSeconds),
+              value: formatDuration(stats.visitDurationSeconds),
               tone: _CardTone.secondary,
             ),
           ],
@@ -309,14 +331,6 @@ class _MetricGrid extends StatelessWidget {
 }
 
 String _formatDecimal(double value) => NumberFormat('0.#').format(value);
-
-/// "2m 41s", or just "41s" under a minute.
-String _formatDuration(int seconds) {
-  if (seconds < 60) return '${seconds}s';
-  final int minutes = seconds ~/ 60;
-  final int remainingSeconds = seconds % 60;
-  return '${minutes}m ${remainingSeconds}s';
-}
 
 /// Which slice of the color scheme a metric card is painted with.
 enum _CardTone { primary, secondary, tertiary, neutral }
@@ -657,10 +671,11 @@ const Key breakdownTabContentKey = Key('breakdown-tab-content');
 /// moves between them anyway, and the content sits on a minimum height so
 /// switching doesn't jolt the page.
 class _BreakdownTabs extends StatelessWidget {
-  const _BreakdownTabs({required this.serverId, required this.siteId, required this.range});
+  const _BreakdownTabs({required this.serverId, required this.siteId, required this.siteTitle, required this.range});
 
   final String serverId;
   final String siteId;
+  final String siteTitle;
   final DateRangeSel range;
 
   static const List<String> _labels = <String>['Pages', 'Sources', 'Countries', 'Devices'];
@@ -706,7 +721,12 @@ class _BreakdownTabs extends StatelessWidget {
                   child: ConstrainedBox(
                     key: breakdownTabContentKey,
                     constraints: const BoxConstraints(minHeight: _minTabHeight),
-                    child: _SelectedBreakdownTab(serverId: serverId, siteId: siteId, range: range),
+                    child: _SelectedBreakdownTab(
+                      serverId: serverId,
+                      siteId: siteId,
+                      siteTitle: siteTitle,
+                      range: range,
+                    ),
                   ),
                 ),
               );
@@ -727,11 +747,55 @@ class _BreakdownTabs extends StatelessWidget {
   }
 }
 
+/// One choice on a tab's switch: [short] fits a segment, [title] is what the
+/// menu and the full list call it.
+typedef _Option = ({BreakdownDimension dimension, String short, String title});
+
+/// The reports of each tab, in the order of the tab bar. The first of each is
+/// the one the tab opens on.
+const List<List<_Option>> _tabOptions = <List<_Option>>[
+  <_Option>[
+    (dimension: BreakdownDimension.page, short: 'Top', title: 'Top pages'),
+    (dimension: BreakdownDimension.entryPage, short: 'Entry', title: 'Entry pages'),
+    (dimension: BreakdownDimension.exitPage, short: 'Exit', title: 'Exit pages'),
+    (dimension: BreakdownDimension.hostname, short: 'Hosts', title: 'Hostnames'),
+    (dimension: BreakdownDimension.scrollDepth, short: 'Scroll', title: 'Scroll depth'),
+    (dimension: BreakdownDimension.timeOnPage, short: 'Time', title: 'Time on page'),
+  ],
+  <_Option>[
+    (dimension: BreakdownDimension.source, short: 'All', title: 'All sources'),
+    (dimension: BreakdownDimension.channel, short: 'Channels', title: 'Channels'),
+    (dimension: BreakdownDimension.utmMedium, short: 'Medium', title: 'UTM mediums'),
+    (dimension: BreakdownDimension.utmSource, short: 'Source', title: 'UTM sources'),
+    (dimension: BreakdownDimension.utmCampaign, short: 'Campaign', title: 'UTM campaigns'),
+    (dimension: BreakdownDimension.utmContent, short: 'Content', title: 'UTM contents'),
+    (dimension: BreakdownDimension.utmTerm, short: 'Term', title: 'UTM terms'),
+  ],
+  <_Option>[
+    (dimension: BreakdownDimension.country, short: 'Countries', title: 'Countries'),
+    (dimension: BreakdownDimension.region, short: 'Regions', title: 'Regions'),
+    (dimension: BreakdownDimension.city, short: 'Cities', title: 'Cities'),
+  ],
+  <_Option>[
+    (dimension: BreakdownDimension.device, short: 'Device', title: 'Device types'),
+    (dimension: BreakdownDimension.browser, short: 'Browser', title: 'Browsers'),
+    (dimension: BreakdownDimension.browserVersion, short: 'Version', title: 'Browser versions'),
+    (dimension: BreakdownDimension.os, short: 'OS', title: 'Operating systems'),
+    (dimension: BreakdownDimension.osVersion, short: 'OS version', title: 'OS versions'),
+  ],
+];
+
 class _SelectedBreakdownTab extends StatefulWidget {
-  const _SelectedBreakdownTab({required this.serverId, required this.siteId, required this.range});
+  const _SelectedBreakdownTab({
+    required this.serverId,
+    required this.siteId,
+    required this.siteTitle,
+    required this.range,
+  });
 
   final String serverId;
   final String siteId;
+  final String siteTitle;
   final DateRangeSel range;
 
   @override
@@ -766,63 +830,26 @@ class _SelectedBreakdownTabState extends State<_SelectedBreakdownTab> {
 
   @override
   Widget build(BuildContext context) {
-    // Keyed per tab: three of the four are the same widget type, and without
-    // a key the switch picked on one tab would carry over to the next.
-    switch (_index) {
-      case 0:
-        return _SwitchedBreakdownTab(
-          key: const ValueKey<String>('pages'),
-          serverId: widget.serverId,
-          siteId: widget.siteId,
-          range: widget.range,
-          options: const <(BreakdownDimension, String)>[
-            (BreakdownDimension.page, 'Top'),
-            (BreakdownDimension.entryPage, 'Entry'),
-            (BreakdownDimension.exitPage, 'Exit'),
-          ],
-        );
-      case 1:
-        return _SwitchedBreakdownTab(
-          key: const ValueKey<String>('sources'),
-          serverId: widget.serverId,
-          siteId: widget.siteId,
-          range: widget.range,
-          options: const <(BreakdownDimension, String)>[
-            (BreakdownDimension.source, 'All'),
-            (BreakdownDimension.utmMedium, 'Medium'),
-            (BreakdownDimension.utmSource, 'Source'),
-            (BreakdownDimension.utmCampaign, 'Campaign'),
-          ],
-        );
-      case 2:
-        return _BreakdownList(
-          serverId: widget.serverId,
-          siteId: widget.siteId,
-          range: widget.range,
-          dimension: BreakdownDimension.country,
-        );
-      default:
-        return _SwitchedBreakdownTab(
-          key: const ValueKey<String>('devices'),
-          serverId: widget.serverId,
-          siteId: widget.siteId,
-          range: widget.range,
-          options: const <(BreakdownDimension, String)>[
-            (BreakdownDimension.device, 'Device'),
-            (BreakdownDimension.browser, 'Browser'),
-            (BreakdownDimension.os, 'OS'),
-          ],
-        );
-    }
+    return _SwitchedBreakdownTab(
+      // Keyed per tab: they are all the same widget type, and without a key
+      // the report picked on one tab would carry over to the next.
+      key: ValueKey<int>(_index),
+      serverId: widget.serverId,
+      siteId: widget.siteId,
+      siteTitle: widget.siteTitle,
+      range: widget.range,
+      options: _tabOptions[_index],
+    );
   }
 }
 
-/// A tab whose report comes in a few closely related dimensions, picked with
-/// a SegmentedButton above the rows. The first option is the default.
-class _SwitchedBreakdownTab extends StatefulWidget {
+/// A tab whose report comes in a few closely related kinds, picked above the
+/// rows. The first option is the default.
+class _SwitchedBreakdownTab extends ConsumerStatefulWidget {
   const _SwitchedBreakdownTab({
     required this.serverId,
     required this.siteId,
+    required this.siteTitle,
     required this.range,
     required this.options,
     super.key,
@@ -830,149 +857,197 @@ class _SwitchedBreakdownTab extends StatefulWidget {
 
   final String serverId;
   final String siteId;
+  final String siteTitle;
   final DateRangeSel range;
-  final List<(BreakdownDimension, String)> options;
+  final List<_Option> options;
 
   @override
-  State<_SwitchedBreakdownTab> createState() => _SwitchedBreakdownTabState();
+  ConsumerState<_SwitchedBreakdownTab> createState() => _SwitchedBreakdownTabState();
 }
 
-class _SwitchedBreakdownTabState extends State<_SwitchedBreakdownTab> {
-  late BreakdownDimension _dimension = widget.options.first.$1;
+class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
+  /// More options than this don't fit a row of segments on a phone, and the
+  /// switch becomes a menu.
+  static const int _maxSegments = 4;
+
+  late BreakdownDimension _dimension = widget.options.first.dimension;
+
+  /// The options this server can answer. Until its API version is known
+  /// nothing is held back for it; that comes with the overview, so by the time
+  /// a tab is on screen it is.
+  List<_Option> _available() {
+    final bool isV1 = ref.watch(
+      configProvider.select(
+        (ConfigState config) =>
+            config.servers.any((Server server) => server.id == widget.serverId && server.apiVersion == ApiVersion.v1),
+      ),
+    );
+    final bool hasPlaces = widget.options.any((_Option option) => option.dimension == BreakdownDimension.region);
+    // Asked only on the tab that has them, and never of a v1 server, which
+    // has no names for either. Hidden until the answer is in, so the switch
+    // only ever grows.
+    final bool placesSupported =
+        hasPlaces &&
+        !isV1 &&
+        (ref.watch(placesSupportedProvider((serverId: widget.serverId, siteId: widget.siteId))).valueOrNull ?? false);
+    return <_Option>[
+      for (final _Option option in widget.options)
+        if (!(isV1 && option.dimension.v2Only) &&
+            (placesSupported ||
+                (option.dimension != BreakdownDimension.region && option.dimension != BreakdownDimension.city)))
+          option,
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
+    final List<_Option> options = _available();
+    // The first one stands in for a pick that has since been taken away.
+    final _Option selected = options.firstWhere(
+      (_Option option) => option.dimension == _dimension,
+      orElse: () => options.first,
+    );
+    void select(BreakdownDimension dimension) => setState(() => _dimension = dimension);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        // Four segments at a large font don't fit a narrow phone. Scrolling
-        // only kicks in when the button really is wider than the screen, so
-        // the tab flick above keeps working over the row otherwise.
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SegmentedButton<BreakdownDimension>(
-            segments: <ButtonSegment<BreakdownDimension>>[
-              for (final (BreakdownDimension dimension, String label) in widget.options)
-                ButtonSegment<BreakdownDimension>(value: dimension, label: Text(label)),
-            ],
-            selected: <BreakdownDimension>{_dimension},
-            onSelectionChanged: (Set<BreakdownDimension> selected) => setState(() => _dimension = selected.first),
+        if (options.length > _maxSegments)
+          _ReportMenu(options: options, selected: selected, onSelected: select)
+        else if (options.length > 1)
+          // Four segments at a large font don't fit a narrow phone. Scrolling
+          // only kicks in when the button really is wider than the screen, so
+          // the tab flick above keeps working over the row otherwise.
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<BreakdownDimension>(
+              segments: <ButtonSegment<BreakdownDimension>>[
+                for (final _Option option in options)
+                  ButtonSegment<BreakdownDimension>(value: option.dimension, label: Text(option.short)),
+              ],
+              selected: <BreakdownDimension>{selected.dimension},
+              onSelectionChanged: (Set<BreakdownDimension> picked) => select(picked.first),
+            ),
           ),
+        if (options.length > 1) const SizedBox(height: 12),
+        _BreakdownList(
+          serverId: widget.serverId,
+          siteId: widget.siteId,
+          siteTitle: widget.siteTitle,
+          range: widget.range,
+          dimension: selected.dimension,
+          title: selected.title,
         ),
-        const SizedBox(height: 12),
-        _BreakdownList(serverId: widget.serverId, siteId: widget.siteId, range: widget.range, dimension: _dimension),
       ],
+    );
+  }
+}
+
+/// The switch as a menu: the report on show, and the rest behind a tap.
+class _ReportMenu extends StatelessWidget {
+  const _ReportMenu({required this.options, required this.selected, required this.onSelected});
+
+  final List<_Option> options;
+  final _Option selected;
+  final ValueChanged<BreakdownDimension> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return PopupMenuButton<BreakdownDimension>(
+      tooltip: 'Choose a report',
+      initialValue: selected.dimension,
+      onSelected: onSelected,
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<BreakdownDimension>>[
+        for (final _Option option in options)
+          PopupMenuItem<BreakdownDimension>(value: option.dimension, child: Text(option.title)),
+      ],
+      // As tall as the segmented switch on the other tabs, so the rows start
+      // at the same height on every one of them. Taller only for a font size
+      // that needs it.
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 40),
+        padding: const EdgeInsets.only(left: 16, right: 8),
+        decoration: ShapeDecoration(
+          shape: StadiumBorder(side: BorderSide(color: theme.colorScheme.outline)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Flexible(
+              child: Text(selected.title, style: theme.textTheme.labelLarge, overflow: TextOverflow.ellipsis),
+            ),
+            const SizedBox(width: 4),
+            const Icon(Icons.arrow_drop_down),
+          ],
+        ),
+      ),
     );
   }
 }
 
 class _BreakdownList extends ConsumerWidget {
-  const _BreakdownList({required this.serverId, required this.siteId, required this.range, required this.dimension});
+  const _BreakdownList({
+    required this.serverId,
+    required this.siteId,
+    required this.siteTitle,
+    required this.range,
+    required this.dimension,
+    required this.title,
+  });
 
   final String serverId;
   final String siteId;
+  final String siteTitle;
   final DateRangeSel range;
   final BreakdownDimension dimension;
+  final String title;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final _BreakdownArgs args = (serverId: serverId, siteId: siteId, range: range, dimension: dimension);
-    final AsyncValue<List<BreakdownRow>> breakdown = ref.watch(breakdownProvider(args));
+    final AsyncValue<BreakdownResult> breakdown = ref.watch(breakdownProvider(args));
 
     return breakdown.when(
       // As on the overview above: a config write shouldn't blank rows that are
       // already on screen.
       skipLoadingOnReload: true,
-      data: (List<BreakdownRow> rows) => _BreakdownRows(rows: rows, isCountry: dimension == BreakdownDimension.country),
-      loading: () => const _BreakdownSkeleton(),
+      data: (BreakdownResult result) {
+        if (result.rows.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: Text('No data for this range', style: Theme.of(context).textTheme.bodyMedium)),
+          );
+        }
+        final num scale = breakdownScale(result.rows, dimension);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            for (final BreakdownRow row in result.rows) BreakdownRowTile(row: row, scale: scale, dimension: dimension),
+            if (result.hasMore)
+              TextButton(
+                onPressed: () => unawaited(
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (BuildContext context) => BreakdownScreen(
+                        serverId: serverId,
+                        siteId: siteId,
+                        siteTitle: siteTitle,
+                        range: range,
+                        dimension: dimension,
+                        title: title,
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('Show more'),
+              ),
+          ],
+        );
+      },
+      loading: () => const BreakdownSkeleton(rows: 3),
       error: (Object error, StackTrace stackTrace) =>
           InlineErrorView(error: error, onRetry: () => ref.invalidate(breakdownProvider(args))),
-    );
-  }
-}
-
-class _BreakdownRows extends StatelessWidget {
-  const _BreakdownRows({required this.rows, required this.isCountry});
-
-  final List<BreakdownRow> rows;
-  final bool isCountry;
-
-  @override
-  Widget build(BuildContext context) {
-    if (rows.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        child: Center(child: Text('No data for this range', style: Theme.of(context).textTheme.bodyMedium)),
-      );
-    }
-
-    final ColorScheme colorScheme = Theme.of(context).colorScheme;
-    final NumberFormat compact = NumberFormat.compact();
-    final int maxVisitors = rows.map((BreakdownRow r) => r.visitors).reduce((int a, int b) => a > b ? a : b);
-
-    // Countries usually arrive as ISO codes; anything else renders as-is
-    // (no orphan space when there's no flag to show).
-    String rowLabel(String name) {
-      if (!isCountry) return name;
-      final String flag = countryFlag(name);
-      return flag.isEmpty ? countryName(name) : '$flag ${countryName(name)}';
-    }
-
-    return Column(
-      children: <Widget>[
-        for (final BreakdownRow row in rows)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Stack(
-              children: <Widget>[
-                FractionallySizedBox(
-                  widthFactor: maxVisitors == 0 ? 0 : row.visitors / maxVisitors,
-                  child: Container(
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: colorScheme.primary.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  height: 32,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Row(
-                      children: <Widget>[
-                        Expanded(child: Text(rowLabel(row.name), overflow: TextOverflow.ellipsis)),
-                        const SizedBox(width: 8),
-                        Text(compact.format(row.visitors)),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _BreakdownSkeleton extends StatelessWidget {
-  const _BreakdownSkeleton();
-
-  @override
-  Widget build(BuildContext context) {
-    final Color color = Theme.of(context).colorScheme.surfaceContainerHighest;
-    return Column(
-      children: <Widget>[
-        for (int i = 0; i < 3; i++)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Container(
-              height: 32,
-              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
-            ),
-          ),
-      ],
     );
   }
 }

@@ -114,12 +114,12 @@ void main() {
       });
       final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.country,
         limit: 10,
-      );
+      )).rows;
 
       expect(
         jsonDecode(captured!.body),
@@ -130,8 +130,9 @@ void main() {
           'dimensions': <String>['visit:country'],
           'order_by': <List<String>>[
             <String>['visitors', 'desc'],
+            <String>['visit:country', 'asc'],
           ],
-          'pagination': <String, dynamic>{'limit': 10},
+          'pagination': <String, dynamic>{'limit': 10, 'offset': 0},
           'include': <String, dynamic>{'imports': true},
         }),
       );
@@ -150,48 +151,58 @@ void main() {
       });
       final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.utmMedium,
-      );
+      )).rows;
 
       expect(jsonDecode(captured!.body)['dimensions'], <String>['visit:utm_medium']);
       expect(rows.single.name, 'email');
       expect(rows.single.visitors, 40);
     });
 
-    test('a UTM breakdown asks for one extra row and still returns the limit', () async {
-      const String body =
-          '{"results": [{"dimensions": ["(not set)"], "metrics": [900]}, {"dimensions": ["email"], "metrics": [40]}, '
-          '{"dimensions": ["cpc"], "metrics": [30]}]}';
-      const String untouched =
-          '{"results": [{"dimensions": ["email"], "metrics": [40]}, {"dimensions": ["cpc"], "metrics": [30]}, '
-          '{"dimensions": ["social"], "metrics": [20]}]}';
-      final List<http.Request> requests = <http.Request>[];
-      final List<String> bodies = <String>[body, untouched];
+    test('a later breakdown page is asked for by its offset', () async {
+      http.Request? captured;
       final MockClient client = MockClient((http.Request request) async {
-        requests.add(request);
-        return http.Response(bodies[requests.length - 1], 200);
+        captured = request;
+        return http.Response('{"results": []}', 200);
       });
       final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> withPlaceholder = await api.breakdown(
+      await api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.page, limit: 100, page: 3);
+
+      expect(jsonDecode(captured!.body)['pagination'], <String, dynamic>{'limit': 100, 'offset': 200});
+    });
+
+    test('a breakdown page has more behind it only when the server filled it', () async {
+      const String full =
+          '{"results": [{"dimensions": ["(not set)"], "metrics": [900]}, {"dimensions": ["email"], "metrics": [40]}]}';
+      const String short = '{"results": [{"dimensions": ["cpc"], "metrics": [30]}]}';
+      final List<String> bodies = <String>[full, short];
+      int calls = 0;
+      final MockClient client = MockClient((http.Request request) async => http.Response(bodies[calls++], 200));
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final BreakdownResult first = await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.utmMedium,
         limit: 2,
       );
-      final List<BreakdownRow> withoutPlaceholder = await api.breakdown(
+      final BreakdownResult second = await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.utmMedium,
         limit: 2,
+        page: 2,
       );
 
-      expect(jsonDecode(requests[0].body)['pagination'], <String, dynamic>{'limit': 3});
-      expect(withPlaceholder.map((BreakdownRow r) => r.name), <String>['email', 'cpc']);
-      expect(withoutPlaceholder.map((BreakdownRow r) => r.name), <String>['email', 'cpc']);
+      // Two rows came back, so the page was full, whatever is left of it
+      // once the placeholder is gone.
+      expect(first.rows.map((BreakdownRow r) => r.name), <String>['email']);
+      expect(first.hasMore, isTrue);
+      expect(second.hasMore, isFalse);
     });
 
     test('breakdown by browser keeps its "(not set)" row', () async {
@@ -200,13 +211,117 @@ void main() {
       final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
       final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.browser,
-      );
+      )).rows;
 
       expect(rows.map((BreakdownRow r) => r.name), <String>['Chrome', '(not set)']);
+    });
+
+    test('browser versions ask for the browser too and name each row with both', () async {
+      http.Request? captured;
+      const String body =
+          '{"results": [{"dimensions": ["Chrome", "156.0"], "metrics": [46]}, '
+          '{"dimensions": ["Firefox", "(not set)"], "metrics": [3]}, '
+          '{"dimensions": ["(not set)", "(not set)"], "metrics": [2]}]}';
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(body, 200);
+      });
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.browserVersion,
+      )).rows;
+
+      final Map<String, dynamic> sent = jsonDecode(captured!.body) as Map<String, dynamic>;
+      expect(sent['dimensions'], <String>['visit:browser', 'visit:browser_version']);
+      expect(sent['order_by'], <List<String>>[
+        <String>['visitors', 'desc'],
+        <String>['visit:browser', 'asc'],
+        <String>['visit:browser_version', 'asc'],
+      ]);
+      expect(rows.map((BreakdownRow r) => r.name), <String>['Chrome 156.0', 'Firefox (not set)', '(not set)']);
+    });
+
+    test('scroll depth is a second metric on the pages, null where nothing was measured', () async {
+      http.Request? captured;
+      const String body =
+          '{"results": [{"dimensions": ["/"], "metrics": [190, 60]}, {"dimensions": ["/quiet"], "metrics": [2, null]}]}';
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(body, 200);
+      });
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.scrollDepth,
+      )).rows;
+
+      final Map<String, dynamic> sent = jsonDecode(captured!.body) as Map<String, dynamic>;
+      expect(sent['metrics'], <String>['visitors', 'scroll_depth']);
+      expect(sent['dimensions'], <String>['event:page']);
+      expect(rows.first.visitors, 190);
+      expect(rows.first.metric, 60);
+      expect(rows.last.metric, isNull);
+    });
+
+    test('regions that are one nameless row mean the server has no city database', () {
+      const String body = '{"results": [{"dimensions": [""], "metrics": [564]}]}';
+      final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      expect(
+        api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.region),
+        throwsA(isA<UnsupportedReportException>()),
+      );
+    });
+
+    test('regions with a nameless row among named ones just lose that row', () async {
+      const String body =
+          '{"results": [{"dimensions": [""], "metrics": [50]}, {"dimensions": ["Bavaria"], "metrics": [40]}]}';
+      final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.region,
+      )).rows;
+
+      expect(rows.single.name, 'Bavaria');
+    });
+
+    test('no regions at all is an empty report, not a missing one', () async {
+      final MockClient client = MockClient((http.Request request) async => http.Response('{"results": []}', 200));
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final BreakdownResult result = await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.region,
+      );
+
+      expect(result.rows, isEmpty);
+    });
+
+    test('a breakdown the server refuses with a 400 is a report it does not have', () {
+      final MockClient client = MockClient(
+        (http.Request request) async =>
+            http.Response('{"error": "#/dimensions/0: Invalid dimension \\"visit:channel\\""}', 400),
+      );
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      expect(
+        api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.channel),
+        throwsA(isA<UnsupportedReportException>()),
+      );
     });
   });
 

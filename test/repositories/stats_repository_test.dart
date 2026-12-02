@@ -35,14 +35,15 @@ class FakePlausibleApi implements PlausibleApi {
   }
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
   }) async {
     breakdownCalls++;
-    return <BreakdownRow>[];
+    return BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
   }
 }
 
@@ -74,12 +75,13 @@ class GatedPlausibleApi implements PlausibleApi {
   }
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
-  }) async => <BreakdownRow>[];
+    int page = 1,
+  }) async => BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
 }
 
 /// Throws the given error for a domain, and answers for every other one.
@@ -200,6 +202,20 @@ void main() {
 
     await repo.breakdown(_buildServer(), _buildSite(), const DateRangeSel.d30(), BreakdownDimension.country, limit: 5);
     await repo.breakdown(_buildServer(), _buildSite(), const DateRangeSel.d30(), BreakdownDimension.country, limit: 15);
+
+    expect(fakeApi.breakdownCalls, 2);
+  });
+
+  test('breakdown is cached per page', () async {
+    final FakePlausibleApi fakeApi = FakePlausibleApi();
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'key',
+      apiFactory: (Server server, String apiKey) => fakeApi,
+    );
+
+    await repo.breakdown(_buildServer(), _buildSite(), const DateRangeSel.d30(), BreakdownDimension.country);
+    await repo.breakdown(_buildServer(), _buildSite(), const DateRangeSel.d30(), BreakdownDimension.country, page: 2);
+    await repo.breakdown(_buildServer(), _buildSite(), const DateRangeSel.d30(), BreakdownDimension.country, page: 2);
 
     expect(fakeApi.breakdownCalls, 2);
   });

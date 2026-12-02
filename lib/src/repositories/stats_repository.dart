@@ -17,6 +17,7 @@ typedef _CacheKey = ({
   String kind,
   BreakdownDimension? dimension,
   int? limit,
+  int? page,
 });
 
 class _CacheEntry {
@@ -107,6 +108,7 @@ class StatsRepository {
       kind: 'aggregate',
       dimension: null,
       limit: null,
+      page: null,
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
@@ -122,6 +124,7 @@ class StatsRepository {
       kind: 'timeseries',
       dimension: null,
       limit: null,
+      page: null,
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
@@ -129,12 +132,13 @@ class StatsRepository {
     });
   }
 
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     Server server,
     Site site,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
     bool refresh = false,
   }) {
     final _CacheKey key = (
@@ -144,10 +148,11 @@ class StatsRepository {
       kind: 'breakdown',
       dimension: dimension,
       limit: limit,
+      page: page,
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
-      return api.breakdown(site.domain, range, dimension, limit: limit);
+      return api.breakdown(site.domain, range, dimension, limit: limit, page: page);
     });
   }
 
@@ -167,7 +172,11 @@ class StatsRepository {
     _inFlight[server.id] = (_inFlight[server.id] ?? 0) + 1;
     try {
       final T value = await load();
-      _cache[key] = _CacheEntry(value, _now().add(_cacheTtl));
+      // Expired entries go here, or a long paged list would stay in memory
+      // until its site is next refreshed.
+      final DateTime now = _now();
+      _cache.removeWhere((_CacheKey key, _CacheEntry entry) => !now.isBefore(entry.expiresAt));
+      _cache[key] = _CacheEntry(value, now.add(_cacheTtl));
       _reportWhenQuiet.add(server.id);
       return value;
     } on RateLimitedException {

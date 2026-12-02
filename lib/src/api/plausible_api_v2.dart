@@ -83,29 +83,44 @@ class PlausibleApiV2 implements PlausibleApi {
   }
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
   }) async {
-    final _QueryResponse response = await _query(<String, dynamic>{
-      'site_id': siteId,
-      'metrics': const <String>['visitors'],
-      'date_range': range.v2DateRange,
-      'dimensions': <String>[dimension.v2Dimension],
-      'order_by': const <List<String>>[
-        <String>['visitors', 'desc'],
-      ],
-      // One extra for UTM, so the list is still full after the placeholder
-      // row goes.
-      'pagination': <String, dynamic>{'limit': dimension.isUtm ? limit + 1 : limit},
-    });
+    final String? parent = dimension.parent;
+    final String? metric = dimension.metric;
+    final List<String> dimensions = <String>[if (parent != null) parent, dimension.v2Dimension];
+    final _QueryResponse response;
     try {
-      final List<dynamic> results = response.json['results'] as List<dynamic>;
-      final List<BreakdownRow> rows = <BreakdownRow>[];
+      response = await _query(<String, dynamic>{
+        'site_id': siteId,
+        'metrics': <String>['visitors', if (metric != null) metric],
+        'date_range': range.v2DateRange,
+        'dimensions': dimensions,
+        // By name among equals. Without it rows with the same count can swap
+        // places between two requests, and a paged list would then show one
+        // twice and lose another.
+        'order_by': <List<String>>[
+          const <String>['visitors', 'desc'],
+          for (final String name in dimensions) <String>[name, 'asc'],
+        ],
+        'pagination': <String, dynamic>{'limit': limit, 'offset': (page - 1) * limit},
+      });
+    } on ServerException catch (e) {
+      // A 400 is the query itself being refused: a dimension or a metric this
+      // server's version doesn't know.
+      if (e.statusCode == 400) throw const UnsupportedReportException();
+      rethrow;
+    }
+    final List<BreakdownRow> rows = <BreakdownRow>[];
+    final List<dynamic> results;
+    try {
+      results = response.json['results'] as List<dynamic>;
       for (final dynamic row in results) {
-        final dynamic name = ((row as Map<String, dynamic>)['dimensions'] as List<dynamic>)[0];
+        final List<dynamic> names = (row as Map<String, dynamic>)['dimensions'] as List<dynamic>;
         // Visits without a UTM tag come back as one "(not set)" row, usually
         // the biggest by far. The web dashboard leaves it out, and so does v1
         // on current servers. Browser and OS keep theirs, since the web shows
@@ -113,14 +128,29 @@ class PlausibleApiV2 implements PlausibleApi {
         // A server with no GeoIP database sends country as an empty string.
         // Nothing to label those with, so they go and the rest of the report
         // stays.
-        if (name is! String || name.isEmpty) continue;
-        if (name == '(not set)' && dimension.isUtm) continue;
-        rows.add(BreakdownRow(name: name, visitors: ((row['metrics'] as List<dynamic>)[0] as num).toInt()));
+        if (names.any((dynamic name) => name is! String || name.isEmpty)) continue;
+        if (names.last == '(not set)' && dimension.isUtm) continue;
+        final List<dynamic> metrics = row['metrics'] as List<dynamic>;
+        rows.add(
+          BreakdownRow(
+            // A visit with no browser at all has no version either, and one
+            // "(not set)" says so.
+            name: names.toSet().join(' '),
+            visitors: (metrics[0] as num).toInt(),
+            // Null for a page nobody scrolled or stayed on long enough to
+            // measure.
+            metric: metric == null ? null : metrics[1] as num?,
+          ),
+        );
       }
-      return rows.take(limit).toList();
     } catch (_) {
       throw ServerException(response.statusCode);
     }
+    // Without a city database every visit lands in one nameless row, and that
+    // row is all the server ever sends for these two.
+    final bool isPlace = dimension == BreakdownDimension.region || dimension == BreakdownDimension.city;
+    if (isPlace && page == 1 && results.isNotEmpty && rows.isEmpty) throw const UnsupportedReportException();
+    return BreakdownResult(rows: rows, hasMore: results.length >= limit);
   }
 
   // Imported data (from Google Analytics or a CSV) only counts when a query

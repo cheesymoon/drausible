@@ -85,6 +85,16 @@ class NotFoundEndpointException extends ApiException {
   String get message => 'API endpoint not found';
 }
 
+/// The server turned a breakdown down, or has nothing to answer it with. Older
+/// servers lack the newer reports, and one without a city database has no
+/// regions or cities.
+class UnsupportedReportException extends ApiException {
+  const UnsupportedReportException();
+
+  @override
+  String get message => 'This server doesn\'t have this report';
+}
+
 /// Any other non-2xx status, or a 2xx response whose body wasn't the JSON
 /// shape expected.
 class ServerException extends ApiException {

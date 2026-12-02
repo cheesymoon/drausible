@@ -10,10 +10,12 @@ abstract class PlausibleApi {
 
   Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range);
 
-  Future<List<BreakdownRow>> breakdown(
+  /// [page] counts from 1, each page [limit] rows long.
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
   });
 }

@@ -157,12 +157,20 @@ overviewProvider = FutureProvider.autoDispose
       return OverviewData(aggregate: results[0] as AggregateStats, timeseries: results[1] as List<TimeseriesPoint>);
     });
 
+/// How many rows a breakdown tab on the dashboard shows.
+const int breakdownTabRows = 15;
+
+/// Page length of the full list behind a tab's "Show more". v1 refuses more
+/// than 1000 rows a page.
+const int breakdownListPageSize = 100;
+
+/// The top rows of one breakdown, for its tab on the dashboard.
 final AutoDisposeFutureProviderFamily<
-  List<BreakdownRow>,
+  BreakdownResult,
   ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})
 >
 breakdownProvider = FutureProvider.autoDispose
-    .family<List<BreakdownRow>, ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})>((
+    .family<BreakdownResult, ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})>((
       ref,
       args,
     ) async {
@@ -170,7 +178,71 @@ breakdownProvider = FutureProvider.autoDispose
       final Server server = _serverById(config, args.serverId);
       final Site site = _siteById(config, args.siteId);
       final StatsRepository repository = ref.watch(statsRepositoryProvider);
-      return repository.breakdown(server, site, args.range, args.dimension);
+      final BreakdownResult result = await repository.breakdown(
+        server,
+        site,
+        args.range,
+        args.dimension,
+        // One more than the tab shows, which is how it knows there is a rest
+        // to offer. UTM gets another on top, for the placeholder row that
+        // goes.
+        limit: breakdownTabRows + (args.dimension.isUtm ? 2 : 1),
+      );
+      return BreakdownResult(
+        rows: result.rows.take(breakdownTabRows).toList(),
+        // A page the server filled counts too: with a nameless row dropped
+        // from it, the rows left can fit the tab while more wait behind them.
+        hasMore: result.rows.length > breakdownTabRows || result.hasMore,
+      );
+    });
+
+/// One page of the full list, counted from 1.
+final AutoDisposeFutureProviderFamily<
+  BreakdownResult,
+  ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension, int page})
+>
+breakdownListProvider = FutureProvider.autoDispose
+    .family<
+      BreakdownResult,
+      ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension, int page})
+    >((ref, args) async {
+      final ConfigState config = ref.watch(configProvider);
+      final Server server = _serverById(config, args.serverId);
+      final Site site = _siteById(config, args.siteId);
+      final StatsRepository repository = ref.watch(statsRepositoryProvider);
+      return repository.breakdown(
+        server,
+        site,
+        args.range,
+        args.dimension,
+        limit: breakdownListPageSize,
+        page: args.page,
+      );
+    });
+
+/// Whether a server can name regions and cities, which takes a city database
+/// that a self-hosted one often lacks. Asked once per site and kept for the
+/// app's lifetime, so the Countries tab can leave the two out instead of
+/// offering lists that are always empty.
+final FutureProviderFamily<bool, ({String serverId, String siteId})> placesSupportedProvider =
+    FutureProvider.family<bool, ({String serverId, String siteId})>((ref, args) async {
+      // read, not watch: the answer doesn't change with a rename or a freshly
+      // stored api version, and asking again would cost a request each time.
+      final ConfigState config = ref.read(configProvider);
+      final Server server = _serverById(config, args.serverId);
+      final Site site = _siteById(config, args.siteId);
+      try {
+        // A handful of rows rather than one: with a database there can still
+        // be a nameless row on top, for visits it couldn't place. Over the
+        // longest range, because the answer hides both reports for every
+        // range, and a slow month shouldn't decide that.
+        await ref
+            .read(statsRepositoryProvider)
+            .breakdown(server, site, const DateRangeSel.mo12(), BreakdownDimension.region, limit: 5);
+        return true;
+      } on UnsupportedReportException {
+        return false;
+      }
     });
 
 /// Today's visitor count and hourly points for a site row's sparkline

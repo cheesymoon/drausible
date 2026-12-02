@@ -184,11 +184,11 @@ void main() {
       final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.country,
-      );
+      )).rows;
 
       expect(rows, hasLength(2));
       expect(rows[0].name, 'US');
@@ -227,12 +227,12 @@ void main() {
       });
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.country,
         limit: 10,
-      );
+      )).rows;
 
       expect(captured!.url.path, '/api/v1/stats/breakdown');
       expect(
@@ -244,6 +244,7 @@ void main() {
           'property': 'visit:country',
           'metrics': 'visitors',
           'limit': '10',
+          'page': '1',
         }),
       );
       expect(rows, hasLength(3));
@@ -260,11 +261,11 @@ void main() {
       });
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.page,
-      );
+      )).rows;
 
       expect(captured!.url.queryParameters['property'], 'event:page');
       expect(captured!.url.queryParameters['limit'], '15');
@@ -281,11 +282,11 @@ void main() {
       });
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.entryPage,
-      );
+      )).rows;
 
       expect(captured!.url.queryParameters['property'], 'visit:entry_page');
       expect(rows.single.name, '/landing');
@@ -298,53 +299,73 @@ void main() {
       final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.utmSource,
-      );
+      )).rows;
 
       expect(rows.single.name, 'newsletter');
       expect(rows.single.visitors, 40);
     });
 
-    test('a UTM breakdown asks for one extra row and still returns the limit', () async {
-      const String body =
-          '{"results": [{"utm_source": "newsletter", "visitors": 40}, {"utm_source": "twitter", "visitors": 30}, '
-          '{"utm_source": "mastodon", "visitors": 20}]}';
-      http.Request? captured;
+    test('a report only v2 has is turned down without asking the server', () async {
+      int requests = 0;
       final MockClient client = MockClient((http.Request request) async {
-        captured = request;
-        return http.Response(body, 200);
+        requests++;
+        return http.Response('{"results": []}', 200);
       });
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
-        'example.com',
-        const DateRangeSel.d30(),
-        BreakdownDimension.utmSource,
-        limit: 2,
+      await expectLater(
+        api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.channel),
+        throwsA(isA<UnsupportedReportException>()),
       );
-
-      expect(captured!.url.queryParameters['limit'], '3');
-      expect(rows.map((BreakdownRow r) => r.name), <String>['newsletter', 'twitter']);
+      expect(requests, 0);
     });
 
-    test('a UTM breakdown is still full after the "Direct / None" row goes', () async {
-      const String body =
-          '{"results": [{"utm_source": "Direct / None", "visitors": 900}, {"utm_source": "newsletter", "visitors": 40}, '
-          '{"utm_source": "twitter", "visitors": 30}]}';
-      final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
+    test('a later breakdown page is asked for by its number', () async {
+      http.Request? captured;
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response('{"results": []}', 200);
+      });
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      await api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.page, limit: 100, page: 3);
+
+      expect(captured!.url.queryParameters['limit'], '100');
+      expect(captured!.url.queryParameters['page'], '3');
+    });
+
+    test('a breakdown page has more behind it only when the server filled it', () async {
+      const String full =
+          '{"results": [{"utm_source": "Direct / None", "visitors": 900}, {"utm_source": "newsletter", "visitors": 40}]}';
+      const String short = '{"results": [{"utm_source": "twitter", "visitors": 30}]}';
+      final List<String> bodies = <String>[full, short];
+      int calls = 0;
+      final MockClient client = MockClient((http.Request request) async => http.Response(bodies[calls++], 200));
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final BreakdownResult first = await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.utmSource,
         limit: 2,
       );
+      final BreakdownResult second = await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.utmSource,
+        limit: 2,
+        page: 2,
+      );
 
-      expect(rows.map((BreakdownRow r) => r.name), <String>['newsletter', 'twitter']);
+      // Two rows came back, so the page was full, whatever is left of it
+      // once the placeholder is gone.
+      expect(first.rows.map((BreakdownRow r) => r.name), <String>['newsletter']);
+      expect(first.hasMore, isTrue);
+      expect(second.hasMore, isFalse);
     });
 
     test('breakdown by source keeps "Direct / None"', () async {
@@ -353,11 +374,11 @@ void main() {
       final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
       final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
 
-      final List<BreakdownRow> rows = await api.breakdown(
+      final List<BreakdownRow> rows = (await api.breakdown(
         'example.com',
         const DateRangeSel.d30(),
         BreakdownDimension.source,
-      );
+      )).rows;
 
       expect(rows.map((BreakdownRow r) => r.name), <String>['Direct / None', 'Google']);
     });

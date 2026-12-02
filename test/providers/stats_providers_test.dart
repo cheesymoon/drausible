@@ -11,6 +11,7 @@ import 'package:drausible/src/api/api_exception.dart';
 import 'package:drausible/src/models/date_range.dart';
 import 'package:drausible/src/models/server.dart';
 import 'package:drausible/src/models/site.dart';
+import 'package:drausible/src/models/stats.dart';
 import 'package:drausible/src/providers/config_providers.dart';
 import 'package:drausible/src/providers/stats_providers.dart';
 import 'package:drausible/src/repositories/config_repository.dart';
@@ -320,5 +321,113 @@ void main() {
         .updateServer(_server.copyWith(proxy: ProxyConfig(host: '127.0.0.1', port: 9050)));
 
     expect(container.read(httpClientProvider('srv1')), isNot(same(before)));
+  });
+
+  group('the top rows for a dashboard tab', () {
+    Future<BreakdownResult> topRows(
+      BreakdownDimension dimension,
+      List<String> names,
+      List<http.Request> requests,
+    ) async {
+      final MockClient client = MockClient((http.Request request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'results': <dynamic>[
+              for (final String name in names)
+                <String, dynamic>{
+                  'dimensions': <String>[name],
+                  'metrics': <int>[10],
+                },
+            ],
+          }),
+          200,
+        );
+      });
+      final ProviderContainer container = await _container(
+        overrides: <Override>[httpClientProvider('srv1').overrideWithValue(client)],
+        apiVersion: ApiVersion.v2,
+      );
+      return container.read(
+        breakdownProvider((
+          serverId: 'srv1',
+          siteId: 'site1',
+          range: const DateRangeSel.d30(),
+          dimension: dimension,
+        )).future,
+      );
+    }
+
+    List<String> pages(int count) => <String>[for (int i = 1; i <= count; i++) '/p$i'];
+
+    test('asks for one row more than it shows, and offers more when that row comes back', () async {
+      final List<http.Request> requests = <http.Request>[];
+
+      final BreakdownResult result = await topRows(BreakdownDimension.page, pages(16), requests);
+
+      expect(jsonDecode(requests.single.body)['pagination'], <String, dynamic>{'limit': 16, 'offset': 0});
+      expect(result.rows, hasLength(15));
+      expect(result.rows.last.name, '/p15');
+      expect(result.hasMore, isTrue);
+    });
+
+    test('offers nothing more when the tab already shows every row', () async {
+      final BreakdownResult result = await topRows(BreakdownDimension.page, pages(15), <http.Request>[]);
+
+      expect(result.rows, hasLength(15));
+      expect(result.hasMore, isFalse);
+    });
+
+    test('offers more behind a full page that lost a nameless row', () async {
+      final BreakdownResult result = await topRows(BreakdownDimension.region, <String>[
+        '',
+        ...pages(15),
+      ], <http.Request>[]);
+
+      expect(result.rows, hasLength(15));
+      expect(result.hasMore, isTrue);
+    });
+
+    test('a UTM tab asks for another row on top, for the placeholder that goes', () async {
+      final List<http.Request> requests = <http.Request>[];
+
+      final BreakdownResult result = await topRows(BreakdownDimension.utmMedium, <String>[
+        '(not set)',
+        ...pages(15),
+      ], requests);
+
+      expect(jsonDecode(requests.single.body)['pagination'], <String, dynamic>{'limit': 17, 'offset': 0});
+      expect(result.rows, hasLength(15));
+      expect(result.rows.first.name, '/p1');
+      expect(result.hasMore, isFalse);
+    });
+  });
+
+  group('whether a server names regions and cities', () {
+    Future<(bool, int)> ask(String body, {ApiVersion apiVersion = ApiVersion.v2}) async {
+      int requests = 0;
+      final MockClient client = MockClient((http.Request request) async {
+        requests++;
+        return http.Response(body, 200);
+      });
+      final ProviderContainer container = await _container(
+        overrides: <Override>[httpClientProvider('srv1').overrideWithValue(client)],
+        apiVersion: apiVersion,
+      );
+      final bool supported = await container.read(placesSupportedProvider((serverId: 'srv1', siteId: 'site1')).future);
+      return (supported, requests);
+    }
+
+    test('yes when a region comes back with a name', () async {
+      expect((await ask('{"results": [{"dimensions": ["Bavaria"], "metrics": [40]}]}')).$1, isTrue);
+    });
+
+    test('no when all it sends is one nameless row', () async {
+      expect((await ask('{"results": [{"dimensions": [""], "metrics": [564]}]}')).$1, isFalse);
+    });
+
+    test('no on a v1 server, which is not asked at all', () async {
+      expect(await ask('{"results": []}', apiVersion: ApiVersion.v1), (false, 0));
+    });
   });
 }

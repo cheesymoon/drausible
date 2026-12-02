@@ -61,12 +61,13 @@ class _OneSiteApi implements PlausibleApi {
   Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async => <TimeseriesPoint>[];
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
-  }) async => <BreakdownRow>[];
+    int page = 1,
+  }) async => BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
 }
 
 final Server _server = Server(id: 'srv1', name: 'My server', baseUrl: Uri.parse('https://plausible.example.org'));

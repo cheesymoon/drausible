@@ -113,12 +113,14 @@ class PlausibleApiV1 implements PlausibleApi {
   }
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
   }) async {
+    if (dimension.v2Only) throw const UnsupportedReportException();
     // v1's "property" takes the same identifiers as v2's dimensions, and keys
     // each result row by the segment after the colon ("event:page" -> "page").
     final String property = dimension.v2Dimension;
@@ -126,9 +128,8 @@ class PlausibleApiV1 implements PlausibleApi {
     final _V1Response response = await _get('/api/v1/stats/breakdown', siteId, range, <String, String>{
       'property': property,
       'metrics': 'visitors',
-      // One extra for UTM, so the list is still full after the placeholder
-      // row goes.
-      'limit': '${dimension.isUtm ? limit + 1 : limit}',
+      'limit': '$limit',
+      'page': '$page',
     });
     try {
       final List<dynamic> results = response.json['results'] as List<dynamic>;
@@ -146,7 +147,7 @@ class PlausibleApiV1 implements PlausibleApi {
         if (name == 'Direct / None' && dimension.isUtm) continue;
         rows.add(BreakdownRow(name: name, visitors: _count(row['visitors'])));
       }
-      return rows.take(limit).toList();
+      return BreakdownResult(rows: rows, hasMore: results.length >= limit);
     } catch (_) {
       throw ServerException(response.statusCode);
     }

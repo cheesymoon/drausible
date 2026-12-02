@@ -73,6 +73,7 @@ class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
 
     final num scale = breakdownScale(rows, widget.dimension);
     final bool done = pending == null && !hasMore;
+    final bool isGoal = widget.dimension == BreakdownDimension.goal;
 
     return Scaffold(
       appBar: AppBar(
@@ -88,32 +89,41 @@ class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
         ),
       ),
       body: done && rows.isEmpty
-          ? Center(child: Text('No data for this range', style: theme.textTheme.bodyMedium))
-          : ListView.builder(
-              // Extra bottom room so gesture bars don't sit on the last row.
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 24 + MediaQuery.paddingOf(context).bottom),
-              itemCount: rows.length + (done ? 0 : 1),
-              itemBuilder: (BuildContext context, int index) {
-                if (index < rows.length) {
-                  return BreakdownRowTile(row: rows[index], scale: scale, dimension: widget.dimension);
-                }
-                // A retry under way still carries the old error, and gets the
-                // spinner rather than a button to tap again.
-                if (pending != null && pending.hasError && !pending.isLoading) {
-                  return InlineErrorView(
-                    error: pending.error!,
-                    onRetry: () => ref.invalidate(breakdownListProvider(_args(pendingPage))),
-                  );
-                }
-                // Reached with every page so far on screen: time for the next.
-                if (pending == null) _loadNext(_pageCount);
-                return rows.isEmpty
-                    ? const BreakdownSkeleton(rows: 8)
-                    : const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 16),
-                        child: Center(child: CircularProgressIndicator()),
-                      );
-              },
+          ? Center(child: Text(breakdownEmptyText(widget.dimension), style: theme.textTheme.bodyMedium))
+          : Column(
+              children: <Widget>[
+                // Above the list rather than in it, so the headings stay put
+                // while the rows scroll.
+                if (isGoal) const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 0), child: GoalColumnsHeader()),
+                Expanded(
+                  child: ListView.builder(
+                    // Extra bottom room so gesture bars don't sit on the last row.
+                    padding: EdgeInsets.fromLTRB(16, isGoal ? 0 : 16, 16, 24 + MediaQuery.paddingOf(context).bottom),
+                    itemCount: rows.length + (done ? 0 : 1),
+                    itemBuilder: (BuildContext context, int index) {
+                      if (index < rows.length) {
+                        return BreakdownRowTile(row: rows[index], scale: scale, dimension: widget.dimension);
+                      }
+                      // A retry under way still carries the old error, and gets the
+                      // spinner rather than a button to tap again.
+                      if (pending != null && pending.hasError && !pending.isLoading) {
+                        return InlineErrorView(
+                          error: pending.error!,
+                          onRetry: () => ref.invalidate(breakdownListProvider(_args(pendingPage))),
+                        );
+                      }
+                      // Reached with every page so far on screen: time for the next.
+                      if (pending == null) _loadNext(_pageCount);
+                      return rows.isEmpty
+                          ? const BreakdownSkeleton(rows: 8)
+                          : const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 16),
+                              child: Center(child: CircularProgressIndicator()),
+                            );
+                    },
+                  ),
+                ),
+              ],
             ),
     );
   }

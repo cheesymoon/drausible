@@ -24,7 +24,11 @@ class PlausibleApiV1 implements PlausibleApi {
     bool isProxied = false,
     bool Function()? extendedAggregateMetricsEnabled,
     void Function()? onExtendedAggregateMetricsRejected,
+    bool Function()? goalConversionRateEnabled,
+    void Function()? onGoalConversionRateRejected,
   }) : _isProxied = isProxied,
+       _goalConversionRateEnabled = goalConversionRateEnabled,
+       _onGoalConversionRateRejected = onGoalConversionRateRejected,
        _extendedAggregateMetricsEnabled = extendedAggregateMetricsEnabled,
        _onExtendedAggregateMetricsRejected = onExtendedAggregateMetricsRejected;
 
@@ -34,10 +38,13 @@ class PlausibleApiV1 implements PlausibleApi {
   final bool _isProxied;
   final bool Function()? _extendedAggregateMetricsEnabled;
   final void Function()? _onExtendedAggregateMetricsRejected;
+  final bool Function()? _goalConversionRateEnabled;
+  final void Function()? _onGoalConversionRateRejected;
 
   // Direct v1 clients keep their own fallback state. PlausibleApiWithFallback
   // injects resolver-backed state so the decision survives fresh API objects.
   bool _localExtendedMetrics = true;
+  bool _localGoalConversionRate = true;
 
   @override
   Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
@@ -125,12 +132,19 @@ class PlausibleApiV1 implements PlausibleApi {
     // each result row by the segment after the colon ("event:page" -> "page").
     final String property = dimension.v2Dimension;
     final String rowKey = property.split(':').last;
-    final _V1Response response = await _get('/api/v1/stats/breakdown', siteId, range, <String, String>{
+    final bool isGoal = dimension == BreakdownDimension.goal;
+    Future<_V1Response> get(String metrics) => _get('/api/v1/stats/breakdown', siteId, range, <String, String>{
       'property': property,
-      'metrics': 'visitors',
+      'metrics': metrics,
       'limit': '$limit',
       'page': '$page',
     });
+    final _V1Response response;
+    if (isGoal) {
+      response = await _goals(get);
+    } else {
+      response = await get('visitors');
+    }
     try {
       final List<dynamic> results = response.json['results'] as List<dynamic>;
       final List<BreakdownRow> rows = <BreakdownRow>[];
@@ -145,11 +159,43 @@ class PlausibleApiV1 implements PlausibleApi {
         // "Direct / None" row. Newer ones leave it out, so it goes here too.
         // In plain Sources it is a real entry and stays.
         if (name == 'Direct / None' && dimension.isUtm) continue;
-        rows.add(BreakdownRow(name: name, visitors: _count(row['visitors'])));
+        final dynamic events = row['events'];
+        final dynamic rate = row['conversion_rate'];
+        rows.add(
+          BreakdownRow(
+            name: name,
+            visitors: _count(row['visitors']),
+            events: events is num ? events.toInt() : null,
+            conversionRate: rate is num ? rate.toDouble() : null,
+          ),
+        );
       }
       return BreakdownResult(rows: rows, hasMore: results.length >= limit);
     } catch (_) {
       throw ServerException(response.statusCode);
+    }
+  }
+
+  /// The oldest servers answer 400 when a goal breakdown asks for the
+  /// conversion rate. They get asked again without it, and from then on
+  /// without it straight away, and the rows come back with none.
+  Future<_V1Response> _goals(Future<_V1Response> Function(String metrics) get) async {
+    if (!(_goalConversionRateEnabled?.call() ?? _localGoalConversionRate)) return get('visitors,events');
+    try {
+      return await get('visitors,events,conversion_rate');
+    } on ServerException catch (e) {
+      if (e.statusCode != 400) rethrow;
+      final _V1Response response = await get('visitors,events');
+      // Only once the shorter request has worked: a 400 for another reason
+      // would fail that one too, and shouldn't cost the server its rate.
+      if (response.json['results'] is! List<dynamic>) return response;
+      final void Function()? onRejected = _onGoalConversionRateRejected;
+      if (onRejected != null) {
+        onRejected();
+      } else {
+        _localGoalConversionRate = false;
+      }
+      return response;
     }
   }
 

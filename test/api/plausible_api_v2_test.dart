@@ -272,6 +272,56 @@ void main() {
       expect(rows.last.metric, isNull);
     });
 
+    test('goals ask for conversions and the rate too, and are not ordered by name', () async {
+      http.Request? captured;
+      const String body =
+          '{"results": [{"dimensions": ["Signup"], "metrics": [54, 172, 9.57]}, '
+          '{"dimensions": ["Download"], "metrics": [16, 43, 2.84]}]}';
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(body, 200);
+      });
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.goal,
+      )).rows;
+
+      final Map<String, dynamic> sent = jsonDecode(captured!.body) as Map<String, dynamic>;
+      expect(sent['metrics'], <String>['visitors', 'events', 'conversion_rate']);
+      expect(sent['dimensions'], <String>['event:goal']);
+      // The server answers 400 to an order_by on event:goal.
+      expect(sent['order_by'], <List<String>>[
+        <String>['visitors', 'desc'],
+      ]);
+      expect(rows.first.name, 'Signup');
+      expect(rows.first.visitors, 54);
+      expect(rows.first.events, 172);
+      expect(rows.first.conversionRate, 9.57);
+      expect(rows.last.name, 'Download');
+    });
+
+    test('a goal row short of a number keeps the ones it has', () async {
+      const String body =
+          '{"results": [{"dimensions": ["Signup"], "metrics": [54, 172]}, '
+          '{"dimensions": ["Download"], "metrics": [16, null, 2.84]}]}';
+      final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.goal,
+      )).rows;
+
+      expect(rows.first.events, 172);
+      expect(rows.first.conversionRate, isNull);
+      expect(rows.last.events, isNull);
+      expect(rows.last.conversionRate, 2.84);
+    });
+
     test('regions that are one nameless row mean the server has no city database', () {
       const String body = '{"results": [{"dimensions": [""], "metrics": [564]}]}';
       final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));

@@ -98,6 +98,34 @@ class _FailingApi extends FakePlausibleApi {
   }
 }
 
+/// One goal reached by 20 visitors, with or without the server's own rate.
+class _GoalsApi extends FakePlausibleApi {
+  _GoalsApi({required this.totalVisitors, required this.rate, this.aggregateError});
+
+  final int totalVisitors;
+  final double? rate;
+  final Object? aggregateError;
+
+  @override
+  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+    aggregateCalls++;
+    if (aggregateError != null) throw aggregateError!;
+    return AggregateStats(visitors: totalVisitors, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
+  }
+
+  @override
+  Future<BreakdownResult> breakdown(
+    String siteId,
+    DateRangeSel range,
+    BreakdownDimension dimension, {
+    int limit = 15,
+    int page = 1,
+  }) async => BreakdownResult(
+    rows: <BreakdownRow>[BreakdownRow(name: 'Signup', visitors: 20, events: 31, conversionRate: rate)],
+    hasMore: true,
+  );
+}
+
 Server _buildServer({String id = 'srv1'}) =>
     Server(id: id, name: 'Test server', baseUrl: Uri.parse('https://plausible.example.org'));
 
@@ -360,5 +388,85 @@ void main() {
       () => repo.aggregate(_buildServer(), _buildSite(), const DateRangeSel.d30()),
       throwsA(isA<UnauthorizedException>()),
     );
+  });
+
+  test('goals without a conversion rate get one worked out from the range\'s visitors', () async {
+    final _GoalsApi api = _GoalsApi(totalVisitors: 300, rate: null);
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'key',
+      apiFactory: (Server server, String apiKey) => api,
+    );
+
+    final BreakdownResult result = await repo.breakdown(
+      _buildServer(),
+      _buildSite(),
+      const DateRangeSel.d30(),
+      BreakdownDimension.goal,
+    );
+
+    // 20 of 300, to one decimal.
+    expect(result.rows.single.conversionRate, 6.7);
+    expect(result.rows.single.events, 31);
+    expect(result.hasMore, isTrue);
+    expect(api.aggregateCalls, 1);
+  });
+
+  test('goals that come with a conversion rate keep it, and cost no extra request', () async {
+    final _GoalsApi api = _GoalsApi(totalVisitors: 300, rate: 9.57);
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'key',
+      apiFactory: (Server server, String apiKey) => api,
+    );
+
+    final BreakdownResult result = await repo.breakdown(
+      _buildServer(),
+      _buildSite(),
+      const DateRangeSel.d30(),
+      BreakdownDimension.goal,
+    );
+
+    expect(result.rows.single.conversionRate, 9.57);
+    expect(api.aggregateCalls, 0);
+  });
+
+  test('goals still load when the visitors for their rate cannot be fetched', () async {
+    final _GoalsApi api = _GoalsApi(totalVisitors: 300, rate: null, aggregateError: const RateLimitedException());
+    int rateLimited = 0;
+    int fetched = 0;
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'key',
+      apiFactory: (Server server, String apiKey) => api,
+      onRateLimited: (Server server) => rateLimited++,
+      onFetched: (Server server) => fetched++,
+    );
+
+    final BreakdownResult result = await repo.breakdown(
+      _buildServer(),
+      _buildSite(),
+      const DateRangeSel.d30(),
+      BreakdownDimension.goal,
+    );
+
+    expect(result.rows.single.visitors, 20);
+    expect(result.rows.single.conversionRate, isNull);
+    expect(rateLimited, 1);
+    expect(fetched, 1);
+  });
+
+  test('a worked-out rate never passes 100% on a total that has gone stale', () async {
+    final _GoalsApi api = _GoalsApi(totalVisitors: 14, rate: null);
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'key',
+      apiFactory: (Server server, String apiKey) => api,
+    );
+
+    final BreakdownResult result = await repo.breakdown(
+      _buildServer(),
+      _buildSite(),
+      const DateRangeSel.d30(),
+      BreakdownDimension.goal,
+    );
+
+    expect(result.rows.single.conversionRate, 100);
   });
 }

@@ -595,6 +595,61 @@ void main() {
     expect(find.text('1m 35s'), findsOneWidget);
   });
 
+  testWidgets('the Goals tab shows visitors, conversions and the rate under their headings', (
+    WidgetTester tester,
+  ) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+      breakdownProvider(breakdownArgs(BreakdownDimension.goal)).overrideWith(
+        (Ref ref) async => BreakdownResult(
+          rows: <BreakdownRow>[
+            BreakdownRow(name: 'Signup', visitors: 54, events: 172, conversionRate: 9.57),
+            BreakdownRow(name: 'Download', visitors: 16),
+          ],
+          hasMore: false,
+        ),
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Goals'));
+    await tester.tap(find.text('Goals'));
+    await tester.pumpAndSettle();
+
+    for (final String heading in <String>['Goal', 'Uniques', 'Total', 'CR']) {
+      expect(find.text(heading), findsOneWidget);
+    }
+    expect(find.text('Signup'), findsOneWidget);
+    expect(find.text('54'), findsOneWidget);
+    expect(find.text('172'), findsOneWidget);
+    expect(find.text('9.6%'), findsOneWidget);
+    // Numbers the server left out, rather than zeros it never sent.
+    expect(find.text('–'), findsNWidgets(2));
+  });
+
+  testWidgets('an empty Goals tab allows for there being no goals at all', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.goal),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Goals'));
+    await tester.tap(find.text('Goals'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No goals set up, or none reached in this range'), findsOneWidget);
+    expect(find.text('Uniques'), findsNothing);
+  });
+
   testWidgets('Show more appears only when there is more, and opens the full list', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),

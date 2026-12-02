@@ -30,7 +30,7 @@ class TimeseriesPoint {
 }
 
 class BreakdownRow {
-  BreakdownRow({required this.name, required this.visitors, this.metric});
+  BreakdownRow({required this.name, required this.visitors, this.metric, this.events, this.conversionRate});
 
   final String name;
   final int visitors;
@@ -39,6 +39,14 @@ class BreakdownRow {
   /// depth in percent, a time on page in seconds. Null when the server has
   /// none for this row.
   final num? metric;
+
+  /// Goals only: how many times the goal was reached, where [visitors] is how
+  /// many people reached it.
+  final int? events;
+
+  /// Goals only: the share of the range's visitors who reached the goal, in
+  /// percent.
+  final double? conversionRate;
 }
 
 /// One page of a breakdown.
@@ -78,7 +86,9 @@ enum BreakdownDimension {
   browser('visit:browser'),
   browserVersion('visit:browser_version', parent: 'visit:browser', v2Only: true),
   os('visit:os'),
-  osVersion('visit:os_version', parent: 'visit:os', v2Only: true);
+  osVersion('visit:os_version', parent: 'visit:os', v2Only: true),
+  // Rows carry the number of conversions and the conversion rate as well.
+  goal('event:goal');
 
   const BreakdownDimension(this.v2Dimension, {this.parent, this.metric, this.v2Only = false});
 

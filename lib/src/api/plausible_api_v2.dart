@@ -92,20 +92,27 @@ class PlausibleApiV2 implements PlausibleApi {
   }) async {
     final String? parent = dimension.parent;
     final String? metric = dimension.metric;
+    final bool isGoal = dimension == BreakdownDimension.goal;
     final List<String> dimensions = <String>[if (parent != null) parent, dimension.v2Dimension];
     final _QueryResponse response;
     try {
       response = await _query(<String, dynamic>{
         'site_id': siteId,
-        'metrics': <String>['visitors', if (metric != null) metric],
+        'metrics': <String>[
+          'visitors',
+          if (metric != null) metric,
+          if (isGoal) ...<String>['events', 'conversion_rate'],
+        ],
         'date_range': range.v2DateRange,
         'dimensions': dimensions,
         // By name among equals. Without it rows with the same count can swap
         // places between two requests, and a paged list would then show one
-        // twice and lose another.
+        // twice and lose another. Goals go without: the server refuses to
+        // order by their name.
         'order_by': <List<String>>[
           const <String>['visitors', 'desc'],
-          for (final String name in dimensions) <String>[name, 'asc'],
+          if (!isGoal)
+            for (final String name in dimensions) <String>[name, 'asc'],
         ],
         'pagination': <String, dynamic>{'limit': limit, 'offset': (page - 1) * limit},
       });
@@ -140,6 +147,8 @@ class PlausibleApiV2 implements PlausibleApi {
             // Null for a page nobody scrolled or stayed on long enough to
             // measure.
             metric: metric == null ? null : metrics[1] as num?,
+            events: isGoal ? _at(metrics, 1)?.toInt() : null,
+            conversionRate: isGoal ? _at(metrics, 2)?.toDouble() : null,
           ),
         );
       }

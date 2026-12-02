@@ -152,7 +152,33 @@ class StatsRepository {
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
-      return api.breakdown(site.domain, range, dimension, limit: limit, page: page);
+      final BreakdownResult result = await api.breakdown(site.domain, range, dimension, limit: limit, page: page);
+      if (dimension != BreakdownDimension.goal) return result;
+      if (result.rows.every((BreakdownRow row) => row.conversionRate != null)) return result;
+      // A server too old to work the rate out leaves it to the app: the share
+      // of the range's visitors, which the overview has usually just fetched.
+      final int total;
+      try {
+        total = (await _aggregate(server, site.domain, range)).visitors;
+      } on ApiException {
+        // The goals themselves loaded, and are worth showing without a rate.
+        return result;
+      }
+      if (total == 0) return result;
+      return BreakdownResult(
+        rows: <BreakdownRow>[
+          for (final BreakdownRow row in result.rows)
+            BreakdownRow(
+              name: row.name,
+              visitors: row.visitors,
+              events: row.events,
+              // Capped: a total cached a minute ago can be a few visitors
+              // behind the goals just fetched.
+              conversionRate: row.conversionRate ?? ((row.visitors * 1000 / total).round() / 10).clamp(0, 100),
+            ),
+        ],
+        hasMore: result.hasMore,
+      );
     });
   }
 

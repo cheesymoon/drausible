@@ -665,7 +665,7 @@ class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderState
 @visibleForTesting
 const Key breakdownTabContentKey = Key('breakdown-tab-content');
 
-/// TabBar for Pages/Sources/Countries/Devices. There is no TabBarView: the screen is
+/// TabBar for Pages/Sources/Countries/Devices/Goals. There is no TabBarView: the screen is
 /// one SingleChildScrollView, so only the selected tab's list is built below
 /// the bar, which is also what makes the other tabs' providers lazy. Swiping
 /// moves between them anyway, and the content sits on a minimum height so
@@ -678,7 +678,7 @@ class _BreakdownTabs extends StatelessWidget {
   final String siteTitle;
   final DateRangeSel range;
 
-  static const List<String> _labels = <String>['Pages', 'Sources', 'Countries', 'Devices'];
+  static const List<String> _labels = <String>['Pages', 'Sources', 'Countries', 'Devices', 'Goals'];
 
   /// Roughly five rows. The tabs hold very different row counts, so without a
   /// floor the page lurches every time you switch to a shorter one.
@@ -783,6 +783,7 @@ const List<List<_Option>> _tabOptions = <List<_Option>>[
     (dimension: BreakdownDimension.os, short: 'OS', title: 'Operating systems'),
     (dimension: BreakdownDimension.osVersion, short: 'OS version', title: 'OS versions'),
   ],
+  <_Option>[(dimension: BreakdownDimension.goal, short: 'Goals', title: 'Goals')],
 ];
 
 class _SelectedBreakdownTab extends StatefulWidget {
@@ -1016,13 +1017,20 @@ class _BreakdownList extends ConsumerWidget {
         if (result.rows.isEmpty) {
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 24),
-            child: Center(child: Text('No data for this range', style: Theme.of(context).textTheme.bodyMedium)),
+            child: Center(
+              child: Text(
+                breakdownEmptyText(dimension),
+                style: Theme.of(context).textTheme.bodyMedium,
+                textAlign: TextAlign.center,
+              ),
+            ),
           );
         }
         final num scale = breakdownScale(result.rows, dimension);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            if (dimension == BreakdownDimension.goal) const GoalColumnsHeader(),
             for (final BreakdownRow row in result.rows) BreakdownRowTile(row: row, scale: scale, dimension: dimension),
             if (result.hasMore)
               TextButton(

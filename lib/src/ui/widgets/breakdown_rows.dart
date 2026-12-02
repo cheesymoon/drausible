@@ -20,8 +20,57 @@ num breakdownScale(List<BreakdownRow> rows, BreakdownDimension dimension) {
 num _barValue(BreakdownRow row, BreakdownDimension dimension) =>
     dimension.metric == null ? row.visitors : row.metric ?? 0;
 
+/// What a list says when the server had no rows for it.
+String breakdownEmptyText(BreakdownDimension dimension) => dimension == BreakdownDimension.goal
+    // The API only lists goals somebody reached, so the two look the same.
+    ? 'No goals set up, or none reached in this range'
+    : 'No data for this range';
+
+/// Wide enough for "Uniques" and for a count like 12.3K.
+const double _goalColumnWidth = 56;
+
+/// The headings over a list of goals, which has three numbers a row where the
+/// other reports have one. Named as the Plausible dashboard names them.
+class GoalColumnsHeader extends StatelessWidget {
+  const GoalColumnsHeader({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return DefaultTextStyle.merge(
+      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      child: const Padding(
+        padding: EdgeInsets.fromLTRB(8, 0, 8, BreakdownRowTile._gap),
+        child: Row(
+          children: <Widget>[
+            Expanded(child: Text('Goal')),
+            _GoalCell('Uniques'),
+            _GoalCell('Total'),
+            _GoalCell('CR'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GoalCell extends StatelessWidget {
+  const _GoalCell(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: _goalColumnWidth,
+      // Shrunk to fit rather than clipped, for a large font size.
+      child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight, child: Text(text)),
+    );
+  }
+}
+
 /// One row of a breakdown: the name over a bar as long as its share of
-/// [scale], and the number at the end.
+/// [scale], and the number at the end. A goal has three numbers there.
 class BreakdownRowTile extends StatelessWidget {
   const BreakdownRowTile({required this.row, required this.scale, required this.dimension, super.key});
 
@@ -45,6 +94,11 @@ class BreakdownRowTile extends StatelessWidget {
     final num? metric = row.metric;
     if (metric == null) return '–';
     return dimension == BreakdownDimension.scrollDepth ? '${metric.round()}%' : formatDuration(metric.round());
+  }
+
+  String get _conversionRate {
+    final double? rate = row.conversionRate;
+    return rate == null ? '–' : '${NumberFormat('0.#').format(rate)}%';
   }
 
   @override
@@ -71,8 +125,11 @@ class BreakdownRowTile extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   Expanded(child: Text(_label, overflow: TextOverflow.ellipsis)),
-                  const SizedBox(width: 8),
-                  Text(_value),
+                  if (dimension == BreakdownDimension.goal) ...<Widget>[
+                    _GoalCell(_value),
+                    _GoalCell(row.events == null ? '–' : NumberFormat.compact().format(row.events)),
+                    _GoalCell(_conversionRate),
+                  ] else ...<Widget>[const SizedBox(width: 8), Text(_value)],
                 ],
               ),
             ),

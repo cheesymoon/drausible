@@ -309,6 +309,55 @@ void main() {
       expect(rows.single.visitors, 40);
     });
 
+    test('goals ask for conversions and the rate too', () async {
+      http.Request? captured;
+      const String body = '{"results": [{"events": 172, "goal": "Signup", "visitors": 54, "conversion_rate": 9.57}]}';
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(body, 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.goal,
+      )).rows;
+
+      expect(captured!.url.queryParameters['property'], 'event:goal');
+      expect(captured!.url.queryParameters['metrics'], 'visitors,events,conversion_rate');
+      expect(rows.single.name, 'Signup');
+      expect(rows.single.visitors, 54);
+      expect(rows.single.events, 172);
+      expect(rows.single.conversionRate, 9.57);
+    });
+
+    test('a server that rejects the conversion rate is asked for goals again without it', () async {
+      final List<String> asked = <String>[];
+      final MockClient client = MockClient((http.Request request) async {
+        final String metrics = request.url.queryParameters['metrics']!;
+        asked.add(metrics);
+        if (metrics.contains('conversion_rate')) return http.Response('{"error": "invalid metric"}', 400);
+        return http.Response('{"results": [{"events": 9, "goal": "Signup", "props": [], "visitors": 4}]}', 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.goal,
+      )).rows;
+
+      expect(asked, <String>['visitors,events,conversion_rate', 'visitors,events']);
+      expect(rows.single.visitors, 4);
+      expect(rows.single.events, 9);
+      expect(rows.single.conversionRate, isNull);
+
+      // The refusal is remembered, so the next page costs one request.
+      await api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.goal, page: 2);
+      expect(asked.sublist(2), <String>['visitors,events']);
+    });
+
     test('a report only v2 has is turned down without asking the server', () async {
       int requests = 0;
       final MockClient client = MockClient((http.Request request) async {

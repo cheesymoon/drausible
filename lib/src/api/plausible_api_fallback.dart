@@ -23,6 +23,7 @@ class ApiVersionResolver {
   ApiVersion _version;
   Future<ApiVersion>? _inFlight;
   bool _v1ExtendedAggregateMetrics = true;
+  bool _v1GoalConversionRate = true;
   // Bumped on every reset, so a probe that finishes after one can tell its
   // slot was taken away from it.
   int _generation = 0;
@@ -33,6 +34,12 @@ class ApiVersionResolver {
 
   void disableV1ExtendedAggregateMetrics() {
     _v1ExtendedAggregateMetrics = false;
+  }
+
+  bool get v1GoalConversionRate => _v1GoalConversionRate;
+
+  void disableV1GoalConversionRate() {
+    _v1GoalConversionRate = false;
   }
 
   /// Runs [probe] only while the version is unknown, and only once at a time.
@@ -52,6 +59,7 @@ class ApiVersionResolver {
     _version = ApiVersion.unknown;
     _inFlight = null;
     _v1ExtendedAggregateMetrics = true;
+    _v1GoalConversionRate = true;
     _generation++;
   }
 
@@ -95,6 +103,8 @@ class PlausibleApiWithFallback implements PlausibleApi {
          isProxied: isProxied,
          extendedAggregateMetricsEnabled: () => resolver.v1ExtendedAggregateMetrics,
          onExtendedAggregateMetricsRejected: resolver.disableV1ExtendedAggregateMetrics,
+         goalConversionRateEnabled: () => resolver.v1GoalConversionRate,
+         onGoalConversionRateRejected: resolver.disableV1GoalConversionRate,
        );
 
   final http.Client _client;

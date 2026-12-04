@@ -82,6 +82,52 @@ void main() {
       expect(requests[2].url.queryParameters['metrics'], 'visitors,pageviews,bounce_rate,visit_duration');
     });
 
+    test('a 400 the classic four get as well does not cost the server its newer metrics', () async {
+      final List<http.Request> requests = <http.Request>[];
+      bool refusing = true;
+      final MockClient client = MockClient((http.Request request) async {
+        requests.add(request);
+        if (refusing) return http.Response('{"error":"Invalid filter"}', 400);
+        return http.Response(await _fixture('v1_aggregate.json'), 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      await expectLater(api.aggregate('example.com', const DateRangeSel.d30()), throwsA(isA<ApiException>()));
+      expect(requests, hasLength(2));
+
+      refusing = false;
+      await api.aggregate('example.com', const DateRangeSel.d30());
+      expect(requests, hasLength(3));
+      expect(requests[2].url.queryParameters['metrics'], contains('views_per_visit'));
+    });
+
+    for (final String empty in <String>['[]', '{}', '{"visitors": {}}']) {
+      test('a retry answered with $empty for numbers does not cost the server its newer metrics either', () async {
+        final List<http.Request> requests = <http.Request>[];
+        bool broken = true;
+        final MockClient client = MockClient((http.Request request) async {
+          requests.add(request);
+          if (!broken) return http.Response(await _fixture('v1_aggregate.json'), 200);
+          final String metrics = request.url.queryParameters['metrics'] ?? '';
+          return metrics.contains('views_per_visit')
+              ? http.Response('{"error":"Bad request"}', 400)
+              : http.Response('{"results": $empty}', 200);
+        });
+        final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+        try {
+          await api.aggregate('example.com', const DateRangeSel.d30());
+        } on ServerException {
+          // The array is unreadable. The maps read as zeros.
+        }
+
+        broken = false;
+        await api.aggregate('example.com', const DateRangeSel.d30());
+        expect(requests, hasLength(3));
+        expect(requests[2].url.queryParameters['metrics'], contains('views_per_visit'));
+      });
+    }
+
     test('a trailing slash on the base url does not duplicate', () async {
       http.Request? captured;
       final MockClient client = MockClient((http.Request request) async {
@@ -519,6 +565,139 @@ void main() {
         () => api.aggregate('example.com', const DateRangeSel.d30()),
         throwsA(isA<NetworkException>().having((NetworkException e) => e.isProxied, 'isProxied', true)),
       );
+    });
+  });
+
+  group('filters', () {
+    const String classic =
+        '{"results": {"visitors": {"value": 5}, "pageviews": {"value": 7}, '
+        '"bounce_rate": {"value": 40}, "visit_duration": {"value": 30}, "visits": {"value": 6}}}';
+
+    test('go out as one filters parameter on every route', () async {
+      final List<http.Request> requests = <http.Request>[];
+      final MockClient client = MockClient((http.Request request) async {
+        requests.add(request);
+        return http.Response(request.url.path.endsWith('aggregate') ? classic : '{"results": []}', 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+      final StatsFilters filters = StatsFilters.none.adding(<StatsFilter>[
+        const StatsFilter('visit:source', 'Hacker News'),
+        const StatsFilter('visit:country', 'DE'),
+      ]);
+
+      await api.aggregate('example.com', const DateRangeSel.d30(), filters: filters);
+      await api.timeseries('example.com', const DateRangeSel.d30(), filters: filters);
+      await api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.referrer, filters: filters);
+
+      for (final http.Request request in requests) {
+        expect(request.url.queryParameters['filters'], 'visit:source==Hacker News;visit:country==DE');
+      }
+      expect(requests.last.url.queryParameters['property'], 'visit:referrer');
+    });
+
+    test('no filters, no parameter', () async {
+      http.Request? captured;
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(classic, 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      await api.aggregate('example.com', const DateRangeSel.d30());
+
+      expect(captured!.url.queryParameters.containsKey('filters'), isFalse);
+    });
+
+    test('a page filter leaves views per visit out without costing the server its newer metrics', () async {
+      final List<http.Request> requests = <http.Request>[];
+      final MockClient client = MockClient((http.Request request) async {
+        requests.add(request);
+        if (request.url.queryParameters['filters'] != null &&
+            request.url.queryParameters['metrics']!.contains('views_per_visit')) {
+          return http.Response(
+            '{"error":"Metric `views_per_visit` cannot be queried with a filter on `event:page`."}',
+            400,
+          );
+        }
+        return http.Response(classic, 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final AggregateStats stats = await api.aggregate(
+        'example.com',
+        const DateRangeSel.d30(),
+        filters: StatsFilters.none.adding(<StatsFilter>[const StatsFilter('event:page', '/pricing')]),
+      );
+      await api.aggregate('example.com', const DateRangeSel.d30());
+
+      expect(requests[0].url.queryParameters['metrics'], 'visitors,pageviews,bounce_rate,visit_duration,visits');
+      expect(stats.visits, 6);
+      expect(stats.viewsPerVisit, isNull);
+      // Still asked for once the filter is gone.
+      expect(requests, hasLength(2));
+      expect(requests[1].url.queryParameters['metrics'], contains('views_per_visit'));
+    });
+
+    test('a warning on the aggregate means imported data was left out', () async {
+      final MockClient client = MockClient((http.Request request) async {
+        return http.Response(
+          '${classic.substring(0, classic.length - 1)}, "warning": "Imported stats are not included"}',
+          200,
+        );
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final AggregateStats stats = await api.aggregate('example.com', const DateRangeSel.d30());
+
+      expect(stats.importsSkipped, isTrue);
+    });
+
+    test('a goal filter refused with the per-visit metrics is asked again without them', () async {
+      final List<http.Request> requests = <http.Request>[];
+      final MockClient client = MockClient((http.Request request) async {
+        requests.add(request);
+        final Map<String, String> query = request.url.queryParameters;
+        if (query.containsKey('filters') && query['metrics']!.contains('bounce_rate')) {
+          return http.Response('{"error":"Session metric `bounce_rate` cannot be queried"}', 400);
+        }
+        return query.containsKey('filters')
+            ? http.Response('{"results": {"pageviews": {"value": 0}, "visitors": {"value": 62}}}', 200)
+            : http.Response(await _fixture('v1_aggregate.json'), 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final AggregateStats stats = await api.aggregate(
+        'example.com',
+        const DateRangeSel.d30(),
+        filters: StatsFilters.none.adding(<StatsFilter>[const StatsFilter('event:goal', 'Signup')]),
+      );
+
+      expect(requests, hasLength(2));
+      expect(requests[1].url.queryParameters['metrics'], 'visitors,pageviews');
+      expect(requests[1].url.queryParameters['filters'], 'event:goal==Signup');
+      expect(stats.visitors, 62);
+      expect(stats.visitDurationSeconds, isNull);
+      expect(stats.visits, isNull);
+
+      // The refusal was about the goal, not about the newer metrics.
+      await api.aggregate('example.com', const DateRangeSel.d30());
+      expect(requests[2].url.queryParameters['metrics'], contains('views_per_visit'));
+    });
+
+    test('a warning on a breakdown means the same for its rows', () async {
+      Future<bool> skipped(String body) async {
+        final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
+        final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+        return (await api.breakdown(
+          'example.com',
+          const DateRangeSel.d30(),
+          BreakdownDimension.country,
+        )).importsSkipped;
+      }
+
+      const String rows = '"results": [{"country": "DE", "visitors": 4}]';
+      expect(await skipped('{$rows, "warning": "Imported stats are not included"}'), isTrue);
+      expect(await skipped('{$rows}'), isFalse);
     });
   });
 }

@@ -7,10 +7,18 @@ import '../../providers/stats_providers.dart';
 import '../widgets/breakdown_rows.dart';
 import '../widgets/error_view.dart';
 
-typedef _PageArgs = ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension, int page});
+typedef _PageArgs = ({
+  String serverId,
+  String siteId,
+  DateRangeSel range,
+  StatsFilters filters,
+  BreakdownDimension dimension,
+  int page,
+});
 
 /// Every row of one breakdown, behind a dashboard tab's "Show more". Loads a
 /// page at a time, the next one when the end of the list scrolls into reach.
+/// A tap on a row closes the list and hands the dashboard the filters for it.
 class BreakdownScreen extends ConsumerStatefulWidget {
   const BreakdownScreen({
     required this.serverId,
@@ -19,6 +27,7 @@ class BreakdownScreen extends ConsumerStatefulWidget {
     required this.range,
     required this.dimension,
     required this.title,
+    this.filters = StatsFilters.none,
     super.key,
   });
 
@@ -28,6 +37,7 @@ class BreakdownScreen extends ConsumerStatefulWidget {
   final DateRangeSel range;
   final BreakdownDimension dimension;
   final String title;
+  final StatsFilters filters;
 
   @override
   ConsumerState<BreakdownScreen> createState() => _BreakdownScreenState();
@@ -36,8 +46,14 @@ class BreakdownScreen extends ConsumerStatefulWidget {
 class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
   int _pageCount = 1;
 
-  _PageArgs _args(int page) =>
-      (serverId: widget.serverId, siteId: widget.siteId, range: widget.range, dimension: widget.dimension, page: page);
+  _PageArgs _args(int page) => (
+    serverId: widget.serverId,
+    siteId: widget.siteId,
+    range: widget.range,
+    filters: widget.filters,
+    dimension: widget.dimension,
+    page: page,
+  );
 
   /// Called while the end of the list is being built, so the change has to
   /// wait for the frame to finish. [loaded] guards against asking twice for
@@ -59,6 +75,7 @@ class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
     AsyncValue<BreakdownResult>? pending;
     int pendingPage = 0;
     bool hasMore = false;
+    bool importsSkipped = false;
     for (int page = 1; page <= _pageCount; page++) {
       final AsyncValue<BreakdownResult> result = ref.watch(breakdownListProvider(_args(page)));
       if (pending != null) continue;
@@ -69,6 +86,7 @@ class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
       }
       rows.addAll(result.requireValue.rows);
       hasMore = result.requireValue.hasMore;
+      importsSkipped = importsSkipped || result.requireValue.importsSkipped;
     }
 
     final num scale = breakdownScale(rows, widget.dimension);
@@ -82,16 +100,26 @@ class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
           children: <Widget>[
             Text(widget.title),
             Text(
-              '${widget.siteTitle} · ${widget.range.label()}',
+              '${widget.siteTitle} · ${widget.range.label()}${widget.filters.isEmpty ? '' : ' · filtered'}',
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
           ],
         ),
       ),
       body: done && rows.isEmpty
-          ? Center(child: Text(breakdownEmptyText(widget.dimension), style: theme.textTheme.bodyMedium))
+          ? Column(
+              children: <Widget>[
+                if (importsSkipped)
+                  const Padding(padding: EdgeInsets.all(16), child: HintLine(importsSkippedInListText)),
+                Expanded(
+                  child: Center(child: Text(breakdownEmptyText(widget.dimension), style: theme.textTheme.bodyMedium)),
+                ),
+              ],
+            )
           : Column(
               children: <Widget>[
+                if (importsSkipped)
+                  const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 0), child: HintLine(importsSkippedInListText)),
                 // Above the list rather than in it, so the headings stay put
                 // while the rows scroll.
                 if (isGoal) const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 0), child: GoalColumnsHeader()),
@@ -102,7 +130,13 @@ class _BreakdownScreenState extends ConsumerState<BreakdownScreen> {
                     itemCount: rows.length + (done ? 0 : 1),
                     itemBuilder: (BuildContext context, int index) {
                       if (index < rows.length) {
-                        return BreakdownRowTile(row: rows[index], scale: scale, dimension: widget.dimension);
+                        final BreakdownRow row = rows[index];
+                        return BreakdownRowTile(
+                          row: row,
+                          scale: scale,
+                          dimension: widget.dimension,
+                          onTap: () => Navigator.of(context).pop(widget.dimension.filtersFor(row)),
+                        );
                       }
                       // A retry under way still carries the old error, and gets the
                       // spinner rather than a button to tap again.

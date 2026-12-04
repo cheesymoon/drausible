@@ -37,10 +37,11 @@ Future<String> _fixture(String name) => File('test/fixtures/$name').readAsString
 
 final Server _server = Server(id: 'srv1', name: 'My server', baseUrl: Uri.parse('https://plausible.example.org'));
 final Site _site = Site(id: 'site1', serverId: 'srv1', domain: 'example.com');
-const ({String serverId, String siteId, DateRangeSel range}) _overviewArgs = (
+const ({String serverId, String siteId, DateRangeSel range, StatsFilters filters}) _overviewArgs = (
   serverId: 'srv1',
   siteId: 'site1',
   range: DateRangeSel.d30(),
+  filters: StatsFilters.none,
 );
 
 /// The probe is the only v2 request that asks for a single metric and no
@@ -327,8 +328,9 @@ void main() {
     Future<BreakdownResult> topRows(
       BreakdownDimension dimension,
       List<String> names,
-      List<http.Request> requests,
-    ) async {
+      List<http.Request> requests, {
+      String? importsSkipReason,
+    }) async {
       final MockClient client = MockClient((http.Request request) async {
         requests.add(request);
         return http.Response(
@@ -340,6 +342,7 @@ void main() {
                   'metrics': <int>[10],
                 },
             ],
+            if (importsSkipReason != null) 'meta': <String, dynamic>{'imports_skip_reason': importsSkipReason},
           }),
           200,
         );
@@ -353,6 +356,7 @@ void main() {
           serverId: 'srv1',
           siteId: 'site1',
           range: const DateRangeSel.d30(),
+          filters: StatsFilters.none,
           dimension: dimension,
         )).future,
       );
@@ -369,6 +373,19 @@ void main() {
       expect(result.rows, hasLength(15));
       expect(result.rows.last.name, '/p15');
       expect(result.hasMore, isTrue);
+    });
+
+    test('says so when the server left the imports out of the rows', () async {
+      final BreakdownResult skipped = await topRows(
+        BreakdownDimension.page,
+        pages(16),
+        <http.Request>[],
+        importsSkipReason: 'unsupported_query',
+      );
+      final BreakdownResult whole = await topRows(BreakdownDimension.page, pages(16), <http.Request>[]);
+
+      expect(skipped.importsSkipped, isTrue);
+      expect(whole.importsSkipped, isFalse);
     });
 
     test('offers nothing more when the tab already shows every row', () async {
@@ -401,6 +418,70 @@ void main() {
       expect(result.rows.first.name, '/p1');
       expect(result.hasMore, isFalse);
     });
+  });
+
+  test('the filters picked go out with the overview, a tab and a later page of the full list', () async {
+    final List<Map<String, dynamic>> bodies = <Map<String, dynamic>>[];
+    final MockClient client = MockClient((http.Request request) async {
+      final Map<String, dynamic> body = jsonDecode(request.body) as Map<String, dynamic>;
+      bodies.add(body);
+      final List<dynamic>? dimensions = body['dimensions'] as List<dynamic>?;
+      if (dimensions == null) return http.Response(await _fixture('v2_aggregate.json'), 200);
+      if ((dimensions.single as String).startsWith('time')) {
+        return http.Response(await _fixture('v2_timeseries.json'), 200);
+      }
+      return http.Response('{"results": []}', 200);
+    });
+    final ProviderContainer container = await _container(
+      overrides: <Override>[httpClientProvider('srv1').overrideWithValue(client)],
+      apiVersion: ApiVersion.v2,
+    );
+    final StatsFilters filters = StatsFilters.none.adding(<StatsFilter>[const StatsFilter('visit:source', 'Google')]);
+    const DateRangeSel range = DateRangeSel.d30();
+
+    Future<void> readAll(StatsFilters filters) async {
+      await container.read(
+        overviewProvider((serverId: 'srv1', siteId: 'site1', range: range, filters: filters)).future,
+      );
+      await container.read(
+        breakdownProvider((
+          serverId: 'srv1',
+          siteId: 'site1',
+          range: range,
+          filters: filters,
+          dimension: BreakdownDimension.page,
+        )).future,
+      );
+      await container.read(
+        breakdownListProvider((
+          serverId: 'srv1',
+          siteId: 'site1',
+          range: range,
+          filters: filters,
+          dimension: BreakdownDimension.page,
+          page: 2,
+        )).future,
+      );
+    }
+
+    // The same four asked without a filter first, so an answer cached under a
+    // key that left the filters out would be served for the second round.
+    await readAll(StatsFilters.none);
+    expect(bodies, hasLength(4));
+    bodies.clear();
+    await readAll(filters);
+
+    expect(bodies, hasLength(4));
+    for (final Map<String, dynamic> body in bodies) {
+      expect(body['filters'], <dynamic>[
+        <dynamic>[
+          'is',
+          'visit:source',
+          <String>['Google'],
+        ],
+      ]);
+    }
+    expect(bodies.last['pagination'], <String, dynamic>{'limit': 100, 'offset': 100});
   });
 
   group('whether a server names regions and cities', () {

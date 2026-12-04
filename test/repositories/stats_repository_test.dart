@@ -16,7 +16,11 @@ class FakePlausibleApi implements PlausibleApi {
   int breakdownCalls = 0;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     aggregateCalls++;
     return AggregateStats(
       visitors: 0,
@@ -29,7 +33,11 @@ class FakePlausibleApi implements PlausibleApi {
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async {
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     timeseriesCalls++;
     return <TimeseriesPoint>[];
   }
@@ -41,6 +49,7 @@ class FakePlausibleApi implements PlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async {
     breakdownCalls++;
     return BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
@@ -56,7 +65,11 @@ class GatedPlausibleApi implements PlausibleApi {
   final Future<void> timeseriesGate;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     await aggregateGate;
     return AggregateStats(
       visitors: 0,
@@ -69,7 +82,11 @@ class GatedPlausibleApi implements PlausibleApi {
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async {
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     await timeseriesGate;
     return <TimeseriesPoint>[];
   }
@@ -81,6 +98,7 @@ class GatedPlausibleApi implements PlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async => BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
 }
 
@@ -91,7 +109,11 @@ class _FailingApi extends FakePlausibleApi {
   final Map<String, Object> errorsByDomain;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     final Object? error = errorsByDomain[siteId];
     if (error != null) throw error;
     return super.aggregate(siteId, range);
@@ -105,10 +127,16 @@ class _GoalsApi extends FakePlausibleApi {
   final int totalVisitors;
   final double? rate;
   final Object? aggregateError;
+  final List<StatsFilters> aggregateFilters = <StatsFilters>[];
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     aggregateCalls++;
+    aggregateFilters.add(filters);
     if (aggregateError != null) throw aggregateError!;
     return AggregateStats(visitors: totalVisitors, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
   }
@@ -120,9 +148,11 @@ class _GoalsApi extends FakePlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async => BreakdownResult(
     rows: <BreakdownRow>[BreakdownRow(name: 'Signup', visitors: 20, events: 31, conversionRate: rate)],
     hasMore: true,
+    importsSkipped: true,
   );
 }
 
@@ -408,6 +438,7 @@ void main() {
     expect(result.rows.single.conversionRate, 6.7);
     expect(result.rows.single.events, 31);
     expect(result.hasMore, isTrue);
+    expect(result.importsSkipped, isTrue);
     expect(api.aggregateCalls, 1);
   });
 
@@ -468,5 +499,42 @@ void main() {
     );
 
     expect(result.rows.single.conversionRate, 100);
+  });
+
+  test('the same query under other filters is a cache miss', () async {
+    final FakePlausibleApi fakeApi = FakePlausibleApi();
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'secret-key',
+      apiFactory: (Server server, String apiKey) => fakeApi,
+    );
+    StatsFilters on(String page) => StatsFilters.none.adding(<StatsFilter>[StatsFilter('event:page', page)]);
+
+    await repo.aggregate(_buildServer(), _buildSite(), const DateRangeSel.d30());
+    await repo.aggregate(_buildServer(), _buildSite(), const DateRangeSel.d30(), filters: on('/a'));
+    await repo.aggregate(_buildServer(), _buildSite(), const DateRangeSel.d30(), filters: on('/a'));
+    await repo.aggregate(_buildServer(), _buildSite(), const DateRangeSel.d30(), filters: on('/b'));
+
+    expect(fakeApi.aggregateCalls, 3);
+  });
+
+  test('a worked-out conversion rate is measured without the goal filter', () async {
+    final _GoalsApi api = _GoalsApi(totalVisitors: 200, rate: null);
+    final StatsRepository repo = StatsRepository(
+      getApiKey: (String serverId) async => 'secret-key',
+      apiFactory: (Server server, String apiKey) => api,
+    );
+
+    await repo.breakdown(
+      _buildServer(),
+      _buildSite(),
+      const DateRangeSel.d30(),
+      BreakdownDimension.goal,
+      filters: StatsFilters.none.adding(<StatsFilter>[
+        const StatsFilter('event:goal', 'Signup'),
+        const StatsFilter('visit:country', 'DE'),
+      ]),
+    );
+
+    expect(api.aggregateFilters.single.items, <StatsFilter>[const StatsFilter('visit:country', 'DE')]);
   });
 }

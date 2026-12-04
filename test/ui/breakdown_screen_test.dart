@@ -11,10 +11,15 @@ import 'package:drausible/src/ui/screens/breakdown_screen.dart';
 const String _serverId = 'srv1';
 const String _siteId = 'site1';
 
-({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension, int page}) _args(
-  int page, [
-  BreakdownDimension dimension = BreakdownDimension.page,
-]) => (serverId: _serverId, siteId: _siteId, range: const DateRangeSel.d30(), dimension: dimension, page: page);
+({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension, int page})
+_args(int page, [BreakdownDimension dimension = BreakdownDimension.page]) => (
+  serverId: _serverId,
+  siteId: _siteId,
+  range: const DateRangeSel.d30(),
+  filters: StatsFilters.none,
+  dimension: dimension,
+  page: page,
+);
 
 /// Rows named /p[from] to /p[to], each with fewer visitors than the one before.
 BreakdownResult _rows(int from, int to, {required bool hasMore}) => BreakdownResult(
@@ -49,6 +54,22 @@ Future<void> _pump(
 }
 
 void main() {
+  testWidgets('says so when the rows leave imported data out', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      breakdownListProvider(_args(1)).overrideWith(
+        (Ref ref) async => BreakdownResult(
+          rows: <BreakdownRow>[BreakdownRow(name: '/p1', visitors: 9)],
+          hasMore: false,
+          importsSkipped: true,
+        ),
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Imported data is left out of this list.'), findsOneWidget);
+    expect(find.text('/p1'), findsOneWidget);
+  });
+
   testWidgets('shows what the list is of, and the first page of rows', (WidgetTester tester) async {
     await _pump(tester, <Override>[
       breakdownListProvider(_args(1)).overrideWith((Ref ref) async => _rows(1, 3, hasMore: false)),
@@ -157,5 +178,84 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('🇩🇪 Germany'), findsOneWidget);
+  });
+
+  testWidgets('a tap on a row closes the list and hands back the filter for it', (WidgetTester tester) async {
+    List<StatsFilter>? picked;
+    tester.view.physicalSize = const Size(420, 890);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          breakdownListProvider(_args(1)).overrideWith((Ref ref) async => _rows(1, 3, hasMore: false)),
+        ],
+        child: MaterialApp(
+          home: Builder(
+            builder: (BuildContext context) => TextButton(
+              onPressed: () async {
+                picked = await Navigator.of(context).push(
+                  MaterialPageRoute<List<StatsFilter>>(
+                    builder: (BuildContext context) => const BreakdownScreen(
+                      serverId: _serverId,
+                      siteId: _siteId,
+                      siteTitle: 'example.com',
+                      range: DateRangeSel.d30(),
+                      dimension: BreakdownDimension.page,
+                      title: 'Top pages',
+                    ),
+                  ),
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('/p2'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Top pages'), findsNothing);
+    expect(picked, <StatsFilter>[const StatsFilter('event:page', '/p2')]);
+  });
+
+  testWidgets('a list opened under filters asks with them and says so', (WidgetTester tester) async {
+    final StatsFilters filters = StatsFilters.none.adding(<StatsFilter>[const StatsFilter('visit:country', 'DE')]);
+    tester.view.physicalSize = const Size(420, 890);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          breakdownListProvider((
+            serverId: _serverId,
+            siteId: _siteId,
+            range: const DateRangeSel.d30(),
+            filters: filters,
+            dimension: BreakdownDimension.page,
+            page: 1,
+          )).overrideWith((Ref ref) async => _rows(1, 2, hasMore: false)),
+        ],
+        child: MaterialApp(
+          home: BreakdownScreen(
+            serverId: _serverId,
+            siteId: _siteId,
+            siteTitle: 'example.com',
+            range: const DateRangeSel.d30(),
+            filters: filters,
+            dimension: BreakdownDimension.page,
+            title: 'Top pages',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('example.com · 30 days · filtered'), findsOneWidget);
+    expect(find.text('/p1'), findsOneWidget);
   });
 }

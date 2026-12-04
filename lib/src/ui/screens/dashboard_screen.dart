@@ -19,11 +19,18 @@ import '../../util/format.dart';
 import '../widgets/breakdown_rows.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/error_view.dart';
+import '../widgets/filter_bar.dart';
 import 'breakdown_screen.dart';
 import 'server_edit_screen.dart';
 
-typedef _OverviewArgs = ({String serverId, String siteId, DateRangeSel range});
-typedef _BreakdownArgs = ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension});
+typedef _OverviewArgs = ({String serverId, String siteId, DateRangeSel range, StatsFilters filters});
+typedef _BreakdownArgs = ({
+  String serverId,
+  String siteId,
+  DateRangeSel range,
+  StatsFilters filters,
+  BreakdownDimension dimension,
+});
 
 class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({required this.serverId, required this.siteId, required this.title, super.key});
@@ -41,7 +48,39 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   DateRangeSel _range = const DateRangeSel.d30();
 
-  _OverviewArgs get _args => (serverId: widget.serverId, siteId: widget.siteId, range: _range);
+  /// Gone when the dashboard is closed. They belong to a look at the numbers,
+  /// not to the site.
+  StatsFilters _filters = StatsFilters.none;
+
+  /// The numbers last on screen, which stay there while a change of filters
+  /// loads. Without them the page would fall back to the skeleton and take
+  /// the tabs with it, and a tap on a source would land back on Pages.
+  OverviewData? _shown;
+
+  /// Whether those numbers were counted under a goal filter. Kept with them,
+  /// since the chips change before the numbers do.
+  bool _shownGoalFiltered = false;
+
+  _OverviewArgs get _args => (serverId: widget.serverId, siteId: widget.siteId, range: _range, filters: _filters);
+
+  void _addFilters(List<StatsFilter> filters) {
+    // The full list hands its pick over as it closes, which the dashboard may
+    // not live to see.
+    if (!mounted) return;
+    if (_serverOrNull()?.apiVersion == ApiVersion.v1) {
+      for (final StatsFilter filter in filters) {
+        if (filter.fitsV1) continue;
+        // Sent anyway, the numbers under the chip would be for something else.
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('This server can\'t filter on "${filter.value}"')));
+        return;
+      }
+    }
+    setState(() => _filters = _filters.adding(filters));
+  }
+
+  void _removeFilter(String dimension) => setState(() => _filters = _filters.without(dimension));
 
   @override
   void initState() {
@@ -53,7 +92,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   void _selectRange(DateRangeSel range) {
-    setState(() => _range = range);
+    setState(() {
+      // The period already picked changes nothing, and numbers held over a
+      // change of filters stay.
+      if (range != _range) _shown = null;
+      _range = range;
+    });
     // Presets persist; a fixed custom date pair would be stale next visit.
     // Await the prefs future - right after startup valueOrNull can still be
     // null and the write would silently vanish.
@@ -107,67 +151,91 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final AsyncValue<OverviewData> overview = ref.watch(overviewProvider(_args));
+    AsyncValue<OverviewData> overview = ref.watch(overviewProvider(_args));
+    final OverviewData? shown = _shown;
+    // Numbers held over from the filters before, until the new ones are in.
+    final bool heldOver = !overview.hasValue;
+    if (overview.hasValue) {
+      _shown = overview.requireValue;
+      _shownGoalFiltered = _filters.has('event:goal');
+    } else if (!overview.hasError && shown != null) {
+      overview = AsyncData<OverviewData>(shown);
+    }
 
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
         actions: <Widget>[_RealtimeBadge(serverId: widget.serverId, siteId: widget.siteId)],
       ),
-      body: RefreshIndicator(
-        onRefresh: () {
-          // Evict first, otherwise the refetch would be served by the 60s cache.
-          // The cache is keyed by domain, not by our site record id.
-          final String domain = ref.read(configProvider).sites.firstWhere((Site s) => s.id == widget.siteId).domain;
-          ref.read(statsRepositoryProvider).evictSite(widget.serverId, domain);
-          // Whole family: the visible breakdown tab must refetch too.
-          ref.invalidate(breakdownProvider);
-          // Only a failed one. An answer stands for as long as the app runs.
-          final placesSupported = placesSupportedProvider((serverId: widget.serverId, siteId: widget.siteId));
-          // Nor one that is already being asked again.
-          if (ref.exists(placesSupported)) {
-            final AsyncValue<bool> supported = ref.read(placesSupported);
-            if (supported.hasError && !supported.isLoading) ref.invalidate(placesSupported);
-          }
-          return ref.refresh(overviewProvider(_args).future);
-        },
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          // Extra bottom room so gesture bars don't sit on the last row.
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 24 + MediaQuery.paddingOf(context).bottom),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              _RangeSelector(selected: _range, onSelected: _selectRange),
-              const SizedBox(height: 16),
-              overview.when(
-                // A refetch keeps the numbers on screen instead of dropping
-                // back to the skeleton: writing a freshly probed api version
-                // rebuilds this provider, and the dashboard shouldn't blink
-                // for it. A genuine first load has no value to keep, so it
-                // still gets the skeleton.
-                skipLoadingOnReload: true,
-                data: (OverviewData data) => _DashboardBody(
-                  serverId: widget.serverId,
-                  siteId: widget.siteId,
-                  siteTitle: widget.title,
-                  data: data,
-                  range: _range,
-                ),
-                loading: () => const _DashboardSkeleton(),
-                error: (Object error, StackTrace stackTrace) => ErrorView(
-                  error: error,
-                  onRetry: () => ref.invalidate(overviewProvider(_args)),
-                  // Deleting a server from under an open dashboard leaves the
-                  // edit shortcut with nothing to open.
-                  onEditServer: _serverOrNull() == null ? null : _editServer,
-                  onReviewCertificate: _serverOrNull() == null
-                      ? null
-                      : (UntrustedCertificateException certificate) => unawaited(_reviewCertificate(certificate)),
-                ),
+      body: Column(
+        children: <Widget>[
+          // Above the scrolling part, so a tap far down the page shows what it
+          // did, and the way back stays in reach.
+          if (!_filters.isEmpty) FilterBar(filters: _filters, onRemoved: _removeFilter),
+          Expanded(child: _scrollingBody(overview, heldOver)),
+        ],
+      ),
+    );
+  }
+
+  Widget _scrollingBody(AsyncValue<OverviewData> overview, bool heldOver) {
+    return RefreshIndicator(
+      onRefresh: () {
+        // Evict first, otherwise the refetch would be served by the 60s cache.
+        // The cache is keyed by domain, not by our site record id.
+        final String domain = ref.read(configProvider).sites.firstWhere((Site s) => s.id == widget.siteId).domain;
+        ref.read(statsRepositoryProvider).evictSite(widget.serverId, domain);
+        // Whole family: the visible breakdown tab must refetch too.
+        ref.invalidate(breakdownProvider);
+        // Only a failed one. An answer stands for as long as the app runs.
+        final placesSupported = placesSupportedProvider((serverId: widget.serverId, siteId: widget.siteId));
+        // Nor one that is already being asked again.
+        if (ref.exists(placesSupported)) {
+          final AsyncValue<bool> supported = ref.read(placesSupported);
+          if (supported.hasError && !supported.isLoading) ref.invalidate(placesSupported);
+        }
+        return ref.refresh(overviewProvider(_args).future);
+      },
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        // Extra bottom room so gesture bars don't sit on the last row.
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 24 + MediaQuery.paddingOf(context).bottom),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _RangeSelector(selected: _range, onSelected: _selectRange),
+            const SizedBox(height: 16),
+            overview.when(
+              // A refetch keeps the numbers on screen instead of dropping
+              // back to the skeleton: writing a freshly probed api version
+              // rebuilds this provider, and the dashboard shouldn't blink
+              // for it. A genuine first load has no value to keep, so it
+              // still gets the skeleton.
+              skipLoadingOnReload: true,
+              data: (OverviewData data) => _DashboardBody(
+                serverId: widget.serverId,
+                siteId: widget.siteId,
+                siteTitle: widget.title,
+                data: data,
+                range: _range,
+                filters: _filters,
+                onFilter: _addFilters,
+                heldOver: heldOver,
+                goalFiltered: _shownGoalFiltered,
               ),
-            ],
-          ),
+              loading: () => const _DashboardSkeleton(),
+              error: (Object error, StackTrace stackTrace) => ErrorView(
+                error: error,
+                onRetry: () => ref.invalidate(overviewProvider(_args)),
+                // Deleting a server from under an open dashboard leaves the
+                // edit shortcut with nothing to open.
+                onEditServer: _serverOrNull() == null ? null : _editServer,
+                onReviewCertificate: _serverOrNull() == null
+                    ? null
+                    : (UntrustedCertificateException certificate) => unawaited(_reviewCertificate(certificate)),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -235,13 +303,27 @@ class _DashboardBody extends StatelessWidget {
     required this.siteTitle,
     required this.data,
     required this.range,
+    required this.filters,
+    required this.onFilter,
+    required this.heldOver,
+    required this.goalFiltered,
   });
+
+  /// The numbers answer the filters before these, so what they say about
+  /// imports or an empty range isn't about what the chips show.
+  final bool heldOver;
+
+  /// Whether the numbers were counted under a goal filter, which while they
+  /// are held over is not what the chips say.
+  final bool goalFiltered;
 
   final String serverId;
   final String siteId;
   final String siteTitle;
   final OverviewData data;
   final DateRangeSel range;
+  final StatsFilters filters;
+  final ValueChanged<List<StatsFilter>> onFilter;
 
   @override
   Widget build(BuildContext context) {
@@ -251,12 +333,37 @@ class _DashboardBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _MetricGrid(stats: data.aggregate),
-        const SizedBox(height: 16),
-        _TimeseriesChart(points: data.timeseries, range: range),
-        if (nothingAtAll) ...<Widget>[const SizedBox(height: 12), const _EmptyRangeHint()],
+        if (data.aggregate.importsSkipped && !heldOver) ...<Widget>[
+          const HintLine('Imported data is left out, because it can\'t be filtered this way.'),
+          const SizedBox(height: 12),
+        ],
+        // Faded while they still answer the filters from before.
+        AnimatedOpacity(
+          opacity: heldOver ? 0.5 : 1,
+          duration: const Duration(milliseconds: 150),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              _MetricGrid(stats: data.aggregate, goalFiltered: goalFiltered),
+              const SizedBox(height: 16),
+              _TimeseriesChart(points: data.timeseries, range: range),
+            ],
+          ),
+        ),
+        // With a filter on, nothing found says nothing about the domain.
+        if (nothingAtAll && filters.isEmpty && !heldOver) ...<Widget>[
+          const SizedBox(height: 12),
+          const _EmptyRangeHint(),
+        ],
         const SizedBox(height: 24),
-        _BreakdownTabs(serverId: serverId, siteId: siteId, siteTitle: siteTitle, range: range),
+        _BreakdownTabs(
+          serverId: serverId,
+          siteId: siteId,
+          siteTitle: siteTitle,
+          range: range,
+          filters: filters,
+          onFilter: onFilter,
+        ),
       ],
     );
   }
@@ -270,28 +377,23 @@ class _EmptyRangeHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Icon(Icons.info_outline, size: 16, color: theme.colorScheme.onSurfaceVariant),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            'If you were expecting traffic, the domain saved here has to match the one in Plausible '
-            'exactly. It\'s the part after the host in the dashboard URL, like /example.com.',
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ),
-      ],
+    return const HintLine(
+      'If you were expecting traffic, the domain saved here has to match the one in Plausible '
+      'exactly. It\'s the part after the host in the dashboard URL, like /example.com.',
     );
   }
 }
 
+/// A quiet aside under an info icon.
 class _MetricGrid extends StatelessWidget {
-  const _MetricGrid({required this.stats});
+  const _MetricGrid({required this.stats, required this.goalFiltered});
 
   final AggregateStats stats;
+
+  /// Reaching a goal isn't a page view, so with a goal filter on the server
+  /// has nothing to count for pageviews or bounces and sends zeros. Those two
+  /// cards are dimmed rather than left looking like real numbers.
+  final bool goalFiltered;
 
   @override
   Widget build(BuildContext context) {
@@ -299,6 +401,7 @@ class _MetricGrid extends StatelessWidget {
     // Absent on servers too old to report them, and then the card is left out.
     final int? visits = stats.visits;
     final double? viewsPerVisit = stats.viewsPerVisit;
+    final int? visitDuration = stats.visitDurationSeconds;
     // 2 columns on portrait phones, 3 columns when there's width for it
     // (landscape, tablets, split screen).
     return LayoutBuilder(
@@ -314,15 +417,22 @@ class _MetricGrid extends StatelessWidget {
           children: <Widget>[
             _MetricCard(label: 'Visitors', value: compact.format(stats.visitors), tone: _CardTone.primary),
             if (visits != null) _MetricCard(label: 'Visits', value: compact.format(visits), tone: _CardTone.secondary),
-            _MetricCard(label: 'Pageviews', value: compact.format(stats.pageviews), tone: _CardTone.tertiary),
+            _MetricCard(
+              label: 'Pageviews',
+              value: compact.format(stats.pageviews),
+              tone: _CardTone.tertiary,
+              faded: goalFiltered,
+            ),
             if (viewsPerVisit != null)
               _MetricCard(label: 'Views / visit', value: _formatDecimal(viewsPerVisit), tone: _CardTone.neutral),
-            _MetricCard(label: 'Bounce rate', value: '${stats.bounceRate.round()}%', tone: _CardTone.primary),
             _MetricCard(
-              label: 'Visit duration',
-              value: formatDuration(stats.visitDurationSeconds),
-              tone: _CardTone.secondary,
+              label: 'Bounce rate',
+              value: '${stats.bounceRate.round()}%',
+              tone: _CardTone.primary,
+              faded: goalFiltered,
             ),
+            if (visitDuration != null)
+              _MetricCard(label: 'Visit duration', value: formatDuration(visitDuration), tone: _CardTone.secondary),
           ],
         );
       },
@@ -336,11 +446,14 @@ String _formatDecimal(double value) => NumberFormat('0.#').format(value);
 enum _CardTone { primary, secondary, tertiary, neutral }
 
 class _MetricCard extends StatelessWidget {
-  const _MetricCard({required this.label, required this.value, required this.tone});
+  const _MetricCard({required this.label, required this.value, required this.tone, this.faded = false});
 
   final String label;
   final String value;
   final _CardTone tone;
+
+  /// Dimmed, for a number that means nothing under the filters in force.
+  final bool faded;
 
   @override
   Widget build(BuildContext context) {
@@ -352,25 +465,32 @@ class _MetricCard extends StatelessWidget {
       _CardTone.tertiary => (colorScheme.tertiaryContainer, colorScheme.onTertiaryContainer),
       _CardTone.neutral => (colorScheme.surfaceContainerHighest, colorScheme.onSurface),
     };
-    return Card(
-      color: background,
-      elevation: 0,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Text(
-              value,
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold, color: foreground),
-            ),
-            const SizedBox(height: 4),
-            Text(label, style: textTheme.bodySmall?.copyWith(color: foreground.withValues(alpha: 0.75))),
-          ],
+    final Widget card = Opacity(
+      opacity: faded ? 0.35 : 1,
+      child: Card(
+        color: background,
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Text(
+                value,
+                style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold, color: foreground),
+              ),
+              const SizedBox(height: 4),
+              Text(label, style: textTheme.bodySmall?.copyWith(color: foreground.withValues(alpha: 0.75))),
+            ],
+          ),
         ),
       ),
     );
+    if (!faded) return card;
+    // The dimming speaks to the eye only, and a screen reader would read the
+    // zero out as a number like any other.
+    return Semantics(label: '$label, not counted with these filters', excludeSemantics: true, child: card);
   }
 }
 
@@ -671,12 +791,21 @@ const Key breakdownTabContentKey = Key('breakdown-tab-content');
 /// moves between them anyway, and the content sits on a minimum height so
 /// switching doesn't jolt the page.
 class _BreakdownTabs extends StatelessWidget {
-  const _BreakdownTabs({required this.serverId, required this.siteId, required this.siteTitle, required this.range});
+  const _BreakdownTabs({
+    required this.serverId,
+    required this.siteId,
+    required this.siteTitle,
+    required this.range,
+    required this.filters,
+    required this.onFilter,
+  });
 
   final String serverId;
   final String siteId;
   final String siteTitle;
   final DateRangeSel range;
+  final StatsFilters filters;
+  final ValueChanged<List<StatsFilter>> onFilter;
 
   static const List<String> _labels = <String>['Pages', 'Sources', 'Countries', 'Devices', 'Goals'];
 
@@ -726,6 +855,8 @@ class _BreakdownTabs extends StatelessWidget {
                       siteId: siteId,
                       siteTitle: siteTitle,
                       range: range,
+                      filters: filters,
+                      onFilter: onFilter,
                     ),
                   ),
                 ),
@@ -786,18 +917,24 @@ const List<List<_Option>> _tabOptions = <List<_Option>>[
   <_Option>[(dimension: BreakdownDimension.goal, short: 'Goals', title: 'Goals')],
 ];
 
+const _Option _referrers = (dimension: BreakdownDimension.referrer, short: 'Referrers', title: 'Top referrers');
+
 class _SelectedBreakdownTab extends StatefulWidget {
   const _SelectedBreakdownTab({
     required this.serverId,
     required this.siteId,
     required this.siteTitle,
     required this.range,
+    required this.filters,
+    required this.onFilter,
   });
 
   final String serverId;
   final String siteId;
   final String siteTitle;
   final DateRangeSel range;
+  final StatsFilters filters;
+  final ValueChanged<List<StatsFilter>> onFilter;
 
   @override
   State<_SelectedBreakdownTab> createState() => _SelectedBreakdownTabState();
@@ -839,6 +976,8 @@ class _SelectedBreakdownTabState extends State<_SelectedBreakdownTab> {
       siteId: widget.siteId,
       siteTitle: widget.siteTitle,
       range: widget.range,
+      filters: widget.filters,
+      onFilter: widget.onFilter,
       options: _tabOptions[_index],
     );
   }
@@ -852,6 +991,8 @@ class _SwitchedBreakdownTab extends ConsumerStatefulWidget {
     required this.siteId,
     required this.siteTitle,
     required this.range,
+    required this.filters,
+    required this.onFilter,
     required this.options,
     super.key,
   });
@@ -860,6 +1001,8 @@ class _SwitchedBreakdownTab extends ConsumerStatefulWidget {
   final String siteId;
   final String siteTitle;
   final DateRangeSel range;
+  final StatsFilters filters;
+  final ValueChanged<List<StatsFilter>> onFilter;
   final List<_Option> options;
 
   @override
@@ -891,12 +1034,15 @@ class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
         hasPlaces &&
         !isV1 &&
         (ref.watch(placesSupportedProvider((serverId: widget.serverId, siteId: widget.siteId))).valueOrNull ?? false);
+    // One source is all its own list could show, so that list gives way to
+    // the sites the source sent people from.
+    final bool oneSource = widget.filters.has(BreakdownDimension.source.v2Dimension);
     return <_Option>[
       for (final _Option option in widget.options)
         if (!(isV1 && option.dimension.v2Only) &&
             (placesSupported ||
                 (option.dimension != BreakdownDimension.region && option.dimension != BreakdownDimension.city)))
-          option,
+          oneSource && option.dimension == BreakdownDimension.source ? _referrers : option,
     ];
   }
 
@@ -936,6 +1082,8 @@ class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
           siteId: widget.siteId,
           siteTitle: widget.siteTitle,
           range: widget.range,
+          filters: widget.filters,
+          onFilter: widget.onFilter,
           dimension: selected.dimension,
           title: selected.title,
         ),
@@ -993,6 +1141,8 @@ class _BreakdownList extends ConsumerWidget {
     required this.siteId,
     required this.siteTitle,
     required this.range,
+    required this.filters,
+    required this.onFilter,
     required this.dimension,
     required this.title,
   });
@@ -1001,12 +1151,20 @@ class _BreakdownList extends ConsumerWidget {
   final String siteId;
   final String siteTitle;
   final DateRangeSel range;
+  final StatsFilters filters;
+  final ValueChanged<List<StatsFilter>> onFilter;
   final BreakdownDimension dimension;
   final String title;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final _BreakdownArgs args = (serverId: serverId, siteId: siteId, range: range, dimension: dimension);
+    final _BreakdownArgs args = (
+      serverId: serverId,
+      siteId: siteId,
+      range: range,
+      filters: filters,
+      dimension: dimension,
+    );
     final AsyncValue<BreakdownResult> breakdown = ref.watch(breakdownProvider(args));
 
     return breakdown.when(
@@ -1015,38 +1173,59 @@ class _BreakdownList extends ConsumerWidget {
       skipLoadingOnReload: true,
       data: (BreakdownResult result) {
         if (result.rows.isEmpty) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 24),
-            child: Center(
-              child: Text(
-                breakdownEmptyText(dimension),
-                style: Theme.of(context).textTheme.bodyMedium,
-                textAlign: TextAlign.center,
+          return Column(
+            children: <Widget>[
+              if (result.importsSkipped) const HintLine(importsSkippedInListText),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: Text(
+                    breakdownEmptyText(dimension),
+                    style: Theme.of(context).textTheme.bodyMedium,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
               ),
-            ),
+            ],
           );
         }
         final num scale = breakdownScale(result.rows, dimension);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            if (result.importsSkipped) ...<Widget>[
+              const HintLine(importsSkippedInListText),
+              const SizedBox(height: 12),
+            ],
             if (dimension == BreakdownDimension.goal) const GoalColumnsHeader(),
-            for (final BreakdownRow row in result.rows) BreakdownRowTile(row: row, scale: scale, dimension: dimension),
+            for (final BreakdownRow row in result.rows)
+              BreakdownRowTile(
+                row: row,
+                scale: scale,
+                dimension: dimension,
+                onTap: () => onFilter(dimension.filtersFor(row)),
+              ),
             if (result.hasMore)
               TextButton(
                 onPressed: () => unawaited(
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (BuildContext context) => BreakdownScreen(
-                        serverId: serverId,
-                        siteId: siteId,
-                        siteTitle: siteTitle,
-                        range: range,
-                        dimension: dimension,
-                        title: title,
-                      ),
-                    ),
-                  ),
+                  Navigator.of(context)
+                      .push(
+                        MaterialPageRoute<List<StatsFilter>>(
+                          builder: (BuildContext context) => BreakdownScreen(
+                            serverId: serverId,
+                            siteId: siteId,
+                            siteTitle: siteTitle,
+                            range: range,
+                            filters: filters,
+                            dimension: dimension,
+                            title: title,
+                          ),
+                        ),
+                      )
+                      // Null when the list was just closed.
+                      .then((List<StatsFilter>? picked) {
+                        if (picked != null) onFilter(picked);
+                      }),
                 ),
                 child: const Text('Show more'),
               ),

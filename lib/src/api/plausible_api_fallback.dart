@@ -117,17 +117,25 @@ class PlausibleApiWithFallback implements PlausibleApi {
   final PlausibleApiV1 _v1;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     final ApiVersion version = await _resolver.resolve(() => _probe(siteId));
-    if (version == ApiVersion.v1) return _watchForV1Gone(() => _v1.aggregate(siteId, range));
-    return _v2.aggregate(siteId, range);
+    if (version == ApiVersion.v1) return _watchForV1Gone(() => _v1.aggregate(siteId, range, filters: filters));
+    return _v2.aggregate(siteId, range, filters: filters);
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async {
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     final ApiVersion version = await _resolver.resolve(() => _probe(siteId));
-    if (version == ApiVersion.v1) return _watchForV1Gone(() => _v1.timeseries(siteId, range));
-    return _v2.timeseries(siteId, range);
+    if (version == ApiVersion.v1) return _watchForV1Gone(() => _v1.timeseries(siteId, range, filters: filters));
+    return _v2.timeseries(siteId, range, filters: filters);
   }
 
   @override
@@ -137,12 +145,13 @@ class PlausibleApiWithFallback implements PlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async {
     final ApiVersion version = await _resolver.resolve(() => _probe(siteId));
     if (version == ApiVersion.v1) {
-      return _watchForV1Gone(() => _v1.breakdown(siteId, range, dimension, limit: limit, page: page));
+      return _watchForV1Gone(() => _v1.breakdown(siteId, range, dimension, limit: limit, page: page, filters: filters));
     }
-    return _v2.breakdown(siteId, range, dimension, limit: limit, page: page);
+    return _v2.breakdown(siteId, range, dimension, limit: limit, page: page, filters: filters);
   }
 
   /// Asks each route the cheapest question it accepts. This is "is this

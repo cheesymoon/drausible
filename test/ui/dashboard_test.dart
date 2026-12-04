@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,15 +92,17 @@ Future<void> _pump(WidgetTester tester, List<Override> overrides) async {
 }
 
 void main() {
-  final ({String serverId, String siteId, DateRangeSel range}) args30 = (
+  final ({String serverId, String siteId, DateRangeSel range, StatsFilters filters}) args30 = (
     serverId: _serverId,
     siteId: _siteId,
     range: const DateRangeSel.d30(),
+    filters: StatsFilters.none,
   );
-  final ({String serverId, String siteId, DateRangeSel range}) args7 = (
+  final ({String serverId, String siteId, DateRangeSel range, StatsFilters filters}) args7 = (
     serverId: _serverId,
     siteId: _siteId,
     range: const DateRangeSel.d7(),
+    filters: StatsFilters.none,
   );
 
   testWidgets('shows the six metric values for the default 30-day range', (WidgetTester tester) async {
@@ -173,9 +176,9 @@ void main() {
     expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
   });
 
-  ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension}) breakdownArgs(
-    BreakdownDimension dimension,
-  ) => (serverId: _serverId, siteId: _siteId, range: args30.range, dimension: dimension);
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension})
+  breakdownArgs(BreakdownDimension dimension, [StatsFilters filters = StatsFilters.none]) =>
+      (serverId: _serverId, siteId: _siteId, range: args30.range, filters: filters, dimension: dimension);
 
   BreakdownResult fakeRows(List<(String, int)> entries, {bool hasMore = false}) => BreakdownResult(
     rows: <BreakdownRow>[
@@ -663,6 +666,7 @@ void main() {
         serverId: _serverId,
         siteId: _siteId,
         range: args30.range,
+        filters: StatsFilters.none,
         dimension: BreakdownDimension.page,
         page: 1,
       )).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812), ('/deep/page', 3)])),
@@ -765,5 +769,534 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('the one in Plausible'), findsNothing);
+  });
+
+  group('filters', () {
+    StatsFilters only(String dimension, String value) =>
+        StatsFilters.none.adding(<StatsFilter>[StatsFilter(dimension, value)]);
+
+    ({String serverId, String siteId, DateRangeSel range, StatsFilters filters}) overviewArgs(StatsFilters filters) =>
+        (serverId: _serverId, siteId: _siteId, range: args30.range, filters: filters);
+
+    testWidgets('a tap on a row filters the numbers and the lists, and the chip takes it off again', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters blog = only('event:page', '/blog');
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(blog)).overrideWith((Ref ref) async => _fakeOverview(visitors: 812)),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812), ('/about', 40)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, blog),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.byType(InputChip), findsNothing);
+
+      await tester.ensureVisible(find.text('/blog'));
+      await tester.tap(find.text('/blog'));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(InputChip, 'Page is /blog'), findsOneWidget);
+      expect(find.text('/about'), findsNothing);
+      // The visitors card, and the one row left.
+      expect(find.text(NumberFormat.compact().format(812)), findsNWidgets(2));
+
+      await tester.tap(find.byTooltip('Remove filter'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(InputChip), findsNothing);
+      expect(find.text('/about'), findsOneWidget);
+      expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
+    });
+
+    testWidgets('a source that is filtered on gives way to its referrers', (WidgetTester tester) async {
+      final StatsFilters google = only('visit:source', 'Google');
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(google)).overrideWith((Ref ref) async => _fakeOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.source),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Google', 300), ('Hacker News', 90)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.referrer, google),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('google.com', 280), ('search.google.com', 20)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Sources'));
+      await tester.tap(find.text('Sources'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Google'));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(InputChip, 'Source is Google'), findsOneWidget);
+      expect(find.text('Top referrers'), findsOneWidget);
+      expect(find.text('search.google.com'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Remove filter'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('All sources'), findsOneWidget);
+      expect(find.text('Hacker News'), findsOneWidget);
+    });
+
+    testWidgets('a country chip reads by name, and a pick from the full list comes back as a filter', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters germany = only('visit:country', 'DE');
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(germany)).overrideWith((Ref ref) async => _fakeOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.country),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('US', 500)], hasMore: true)),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.country, germany),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('DE', 120)])),
+        placesSupportedProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) async => false),
+        breakdownListProvider((
+          serverId: _serverId,
+          siteId: _siteId,
+          range: args30.range,
+          filters: StatsFilters.none,
+          dimension: BreakdownDimension.country,
+          page: 1,
+        )).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('US', 500), ('DE', 120)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Countries'));
+      await tester.tap(find.text('Countries'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Show more'));
+      await tester.tap(find.text('Show more'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('🇩🇪 Germany'));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(InputChip, 'Country is Germany'), findsOneWidget);
+      expect(find.text('🇺🇸 United States'), findsNothing);
+    });
+
+    testWidgets('says so when imported data is left out', (WidgetTester tester) async {
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith(
+          (Ref ref) async => OverviewData(
+            aggregate: AggregateStats(
+              visitors: 5,
+              pageviews: 9,
+              bounceRate: 40,
+              visitDurationSeconds: 30,
+              importsSkipped: true,
+            ),
+            timeseries: <TimeseriesPoint>[TimeseriesPoint(time: DateTime(2026, 7, 1), visitors: 5)],
+          ),
+        ),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Imported data is left out'), findsOneWidget);
+    });
+
+    testWidgets('an empty filtered range does not question the domain', (WidgetTester tester) async {
+      final StatsFilters blog = only('event:page', '/blog');
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(blog)).overrideWith((Ref ref) async => _zeroOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, blog),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('/blog'));
+      await tester.tap(find.text('/blog'));
+      await tester.pumpAndSettle();
+
+      // The empty numbers are the ones on screen by now.
+      expect(find.widgetWithText(InputChip, 'Page is /blog'), findsOneWidget);
+      expect(find.text(NumberFormat.compact().format(1423)), findsNothing);
+      expect(find.text('Visitors'), findsOneWidget);
+      expect(find.text('0'), findsWidgets);
+      expect(find.textContaining('If you were expecting traffic'), findsNothing);
+    });
+
+    testWidgets('numbers left on screen while a filter comes off say nothing about imports', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters blog = only('event:page', '/blog');
+      final Completer<OverviewData> again = Completer<OverviewData>();
+      int asked = 0;
+      await _pump(tester, <Override>[
+        overviewProvider(
+          args30,
+        ).overrideWith((Ref ref) => asked++ == 0 ? Future<OverviewData>.value(_fakeOverview()) : again.future),
+        overviewProvider(overviewArgs(blog)).overrideWith(
+          (Ref ref) async => OverviewData(
+            aggregate: AggregateStats(
+              visitors: 812,
+              pageviews: 900,
+              bounceRate: 40,
+              visitDurationSeconds: 30,
+              importsSkipped: true,
+            ),
+            timeseries: <TimeseriesPoint>[TimeseriesPoint(time: DateTime(2026, 7, 1), visitors: 812)],
+          ),
+        ),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 700)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, blog),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 700)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('/blog'));
+      await tester.tap(find.text('/blog'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Imported data is left out'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Remove filter'));
+      await tester.pumpAndSettle();
+
+      // The filtered numbers are still up, and the note was about them.
+      expect(find.text(NumberFormat.compact().format(812)), findsOneWidget);
+      expect(find.textContaining('Imported data is left out'), findsNothing);
+      // Faded, since the chip they answered is gone.
+      double fadeOf(Finder child) => tester
+          .widget<AnimatedOpacity>(find.ancestor(of: child, matching: find.byType(AnimatedOpacity)).first)
+          .opacity;
+      double fade() => fadeOf(find.text('Visitors'));
+      expect(fade(), lessThan(1));
+      expect(fadeOf(find.byType(LineChart)), lessThan(1));
+
+      again.complete(_fakeOverview());
+      await tester.pumpAndSettle();
+      expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
+      expect(fade(), 1);
+      expect(fadeOf(find.byType(LineChart)), 1);
+    });
+
+    testWidgets('an empty filtered range left on screen while the filter comes off does not question the domain', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters blog = only('event:page', '/blog');
+      final Completer<OverviewData> again = Completer<OverviewData>();
+      int asked = 0;
+      await _pump(tester, <Override>[
+        overviewProvider(
+          args30,
+        ).overrideWith((Ref ref) => asked++ == 0 ? Future<OverviewData>.value(_fakeOverview()) : again.future),
+        overviewProvider(overviewArgs(blog)).overrideWith((Ref ref) async => _zeroOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, blog),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('/blog'));
+      await tester.tap(find.text('/blog'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Remove filter'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(InputChip), findsNothing);
+      expect(find.textContaining('If you were expecting traffic'), findsNothing);
+
+      // Once the unfiltered numbers are in and just as empty, it does.
+      again.complete(_zeroOverview());
+      await tester.pumpAndSettle();
+      expect(find.textContaining('If you were expecting traffic'), findsOneWidget);
+    });
+
+    testWidgets('a tap on the period already picked keeps the tab open while a filter loads', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters google = only('visit:source', 'Google');
+      final Completer<OverviewData> filtered = Completer<OverviewData>();
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(google)).overrideWith((Ref ref) => filtered.future),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.source),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Google', 300)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.referrer, google),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('google.com', 280)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Sources'));
+      await tester.tap(find.text('Sources'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Google'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('30 days'));
+      await tester.tap(find.text('30 days'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
+      expect(find.text('google.com'), findsOneWidget);
+    });
+
+    testWidgets('a goal filter dims the pageviews and the bounce rate, which it leaves without a meaning', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters signup = only('event:goal', 'Signup');
+      final Completer<OverviewData> filtered = Completer<OverviewData>();
+      final Completer<OverviewData> again = Completer<OverviewData>();
+      int asked = 0;
+      await _pump(tester, <Override>[
+        overviewProvider(
+          args30,
+        ).overrideWith((Ref ref) => asked++ == 0 ? Future<OverviewData>.value(_fakeOverview()) : again.future),
+        overviewProvider(overviewArgs(signup)).overrideWith((Ref ref) => filtered.future),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.goal),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Signup', 60)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.goal, signup),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Signup', 60)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      // The nearest one up from a card's label is the card's own.
+      double opacityOf(String label) =>
+          tester.widget<Opacity>(find.ancestor(of: find.text(label), matching: find.byType(Opacity)).first).opacity;
+
+      for (final String label in <String>['Visitors', 'Pageviews', 'Bounce rate']) {
+        expect(opacityOf(label), 1);
+      }
+
+      await tester.ensureVisible(find.text('Goals'));
+      await tester.tap(find.text('Goals'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Signup'));
+      await tester.pumpAndSettle();
+
+      // The chip is up, the numbers are still the ones from before it.
+      expect(find.widgetWithText(InputChip, 'Goal is Signup'), findsOneWidget);
+      expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
+      expect(opacityOf('Pageviews'), 1);
+      expect(opacityOf('Bounce rate'), 1);
+
+      filtered.complete(_fakeOverview(visitors: 60));
+      await tester.pumpAndSettle();
+
+      expect(opacityOf('Pageviews'), lessThan(1));
+      expect(opacityOf('Bounce rate'), lessThan(1));
+      expect(opacityOf('Visitors'), 1);
+      expect(find.bySemanticsLabel('Pageviews, not counted with these filters'), findsOneWidget);
+      expect(find.bySemanticsLabel('Bounce rate, not counted with these filters'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Remove filter'));
+      await tester.pumpAndSettle();
+
+      // And the other way round: the chip is gone, the goal's numbers aren't.
+      expect(find.byType(InputChip), findsNothing);
+      expect(find.text(NumberFormat.compact().format(1423)), findsNothing);
+      expect(opacityOf('Pageviews'), lessThan(1));
+      expect(opacityOf('Bounce rate'), lessThan(1));
+
+      again.complete(_fakeOverview());
+      await tester.pumpAndSettle();
+      expect(opacityOf('Pageviews'), 1);
+      expect(opacityOf('Bounce rate'), 1);
+    });
+
+    testWidgets('a tab says so when its rows leave imported data out, rows or none', (WidgetTester tester) async {
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        breakdownProvider(breakdownArgs(BreakdownDimension.page)).overrideWith(
+          (Ref ref) async => BreakdownResult(
+            rows: <BreakdownRow>[BreakdownRow(name: '/blog', visitors: 812)],
+            hasMore: false,
+            importsSkipped: true,
+          ),
+        ),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.source),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Google', 300)])),
+        breakdownProvider(breakdownArgs(BreakdownDimension.country)).overrideWith(
+          (Ref ref) async => BreakdownResult(rows: <BreakdownRow>[], hasMore: false, importsSkipped: true),
+        ),
+        placesSupportedProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) async => false),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Imported data is left out of this list.'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Sources'));
+      await tester.tap(find.text('Sources'));
+      await tester.pumpAndSettle();
+      expect(find.text('Imported data is left out of this list.'), findsNothing);
+
+      await tester.tap(find.text('Countries'));
+      await tester.pumpAndSettle();
+      expect(find.text('No data for this range'), findsOneWidget);
+      expect(find.text('Imported data is left out of this list.'), findsOneWidget);
+    });
+
+    testWidgets('a v1 server is not sent a value its filter string cannot carry', (WidgetTester tester) async {
+      await _pump(tester, <Override>[
+        configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v1)),
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/a==b', 812), ('/about', 40)])),
+        overviewProvider(
+          overviewArgs(only('event:page', '/about')),
+        ).overrideWith((Ref ref) async => _fakeOverview(visitors: 40)),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, only('event:page', '/about')),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/about', 40)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('/a==b'));
+      await tester.tap(find.text('/a==b'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(InputChip), findsNothing);
+      expect(find.text('This server can\'t filter on "/a==b"'), findsOneWidget);
+      expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
+
+      // A value it can carry still goes through.
+      await tester.tap(find.text('/about'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(InputChip, 'Page is /about'), findsOneWidget);
+    });
+
+    testWidgets('nor one picked from the full list', (WidgetTester tester) async {
+      await _pump(tester, <Override>[
+        configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v1)),
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)], hasMore: true)),
+        breakdownListProvider((
+          serverId: _serverId,
+          siteId: _siteId,
+          range: args30.range,
+          filters: StatsFilters.none,
+          dimension: BreakdownDimension.page,
+          page: 1,
+        )).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812), ('/a==b', 3)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Show more'));
+      await tester.tap(find.text('Show more'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('/a==b'));
+      await tester.pumpAndSettle();
+
+      // Back on the dashboard, with nothing filtered.
+      expect(find.text('Show more'), findsOneWidget);
+      expect(find.byType(InputChip), findsNothing);
+      expect(find.text('This server can\'t filter on "/a==b"'), findsOneWidget);
+    });
+
+    testWidgets('a visit duration the server would not count has no card', (WidgetTester tester) async {
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith(
+          (Ref ref) async => OverviewData(
+            aggregate: AggregateStats(visitors: 62, pageviews: 0, bounceRate: 0, visitDurationSeconds: null),
+            timeseries: <TimeseriesPoint>[TimeseriesPoint(time: DateTime(2026, 7, 1), visitors: 62)],
+          ),
+        ),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 62)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Visitors'), findsOneWidget);
+      expect(find.text('Visit duration'), findsNothing);
+    });
+
+    testWidgets('a v2 server takes any value', (WidgetTester tester) async {
+      final StatsFilters odd = only('event:page', '/a==b');
+      await _pump(tester, <Override>[
+        configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v2)),
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(odd)).overrideWith((Ref ref) async => _fakeOverview(visitors: 812)),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/a==b', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, odd),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/a==b', 812)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('/a==b'));
+      await tester.tap(find.text('/a==b'));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(InputChip, 'Page is /a==b'), findsOneWidget);
+    });
+
+    testWidgets('Show more under a filter lists what the filter leaves', (WidgetTester tester) async {
+      final StatsFilters blog = only('event:page', '/blog');
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider(overviewArgs(blog)).overrideWith((Ref ref) async => _fakeOverview(visitors: 812)),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page, blog),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.country, blog),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('US', 500)], hasMore: true)),
+        placesSupportedProvider((serverId: _serverId, siteId: _siteId)).overrideWith((Ref ref) async => false),
+        // The only list there is an answer for. One asked for without the
+        // filter would have nothing to show.
+        breakdownListProvider((
+          serverId: _serverId,
+          siteId: _siteId,
+          range: args30.range,
+          filters: blog,
+          dimension: BreakdownDimension.country,
+          page: 1,
+        )).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('US', 500), ('FR', 7)])),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('/blog'));
+      await tester.tap(find.text('/blog'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Countries'));
+      await tester.tap(find.text('Countries'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Show more'));
+      await tester.tap(find.text('Show more'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('🇫🇷 France'), findsOneWidget);
+    });
   });
 }

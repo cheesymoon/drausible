@@ -26,6 +26,31 @@ String breakdownEmptyText(BreakdownDimension dimension) => dimension == Breakdow
     ? 'No goals set up, or none reached in this range'
     : 'No data for this range';
 
+/// Over a list the server built without the imported data.
+const String importsSkippedInListText = 'Imported data is left out of this list.';
+
+/// A small aside under an info icon.
+class HintLine extends StatelessWidget {
+  const HintLine(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Icon(Icons.info_outline, size: 16, color: theme.colorScheme.onSurfaceVariant),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(text, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        ),
+      ],
+    );
+  }
+}
+
 /// Wide enough for "Uniques" and for a count like 12.3K.
 const double _goalColumnWidth = 56;
 
@@ -72,11 +97,14 @@ class _GoalCell extends StatelessWidget {
 /// One row of a breakdown: the name over a bar as long as its share of
 /// [scale], and the number at the end. A goal has three numbers there.
 class BreakdownRowTile extends StatelessWidget {
-  const BreakdownRowTile({required this.row, required this.scale, required this.dimension, super.key});
+  const BreakdownRowTile({required this.row, required this.scale, required this.dimension, this.onTap, super.key});
 
   final BreakdownRow row;
   final num scale;
   final BreakdownDimension dimension;
+
+  /// A tap filters the dashboard on this row.
+  final VoidCallback? onTap;
 
   static const double _height = 32;
   static const double _gap = 6;
@@ -106,36 +134,40 @@ class BreakdownRowTile extends StatelessWidget {
     final ColorScheme colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: _gap),
-      child: Stack(
-        children: <Widget>[
-          FractionallySizedBox(
-            widthFactor: scale == 0 ? 0 : (_barValue(row, dimension) / scale).clamp(0, 1).toDouble(),
-            child: Container(
-              height: _height,
-              decoration: BoxDecoration(
-                color: colorScheme.primary.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(6),
-              ),
-            ),
-          ),
-          SizedBox(
+      child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(6), child: _content(colorScheme)),
+    );
+  }
+
+  Widget _content(ColorScheme colorScheme) {
+    return Stack(
+      children: <Widget>[
+        FractionallySizedBox(
+          widthFactor: scale == 0 ? 0 : (_barValue(row, dimension) / scale).clamp(0, 1).toDouble(),
+          child: Container(
             height: _height,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(
-                children: <Widget>[
-                  Expanded(child: Text(_label, overflow: TextOverflow.ellipsis)),
-                  if (dimension == BreakdownDimension.goal) ...<Widget>[
-                    _GoalCell(_value),
-                    _GoalCell(row.events == null ? '–' : NumberFormat.compact().format(row.events)),
-                    _GoalCell(_conversionRate),
-                  ] else ...<Widget>[const SizedBox(width: 8), Text(_value)],
-                ],
-              ),
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(6),
             ),
           ),
-        ],
-      ),
+        ),
+        SizedBox(
+          height: _height,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              children: <Widget>[
+                Expanded(child: Text(_label, overflow: TextOverflow.ellipsis)),
+                if (dimension == BreakdownDimension.goal) ...<Widget>[
+                  _GoalCell(_value),
+                  _GoalCell(row.events == null ? '–' : NumberFormat.compact().format(row.events)),
+                  _GoalCell(_conversionRate),
+                ] else ...<Widget>[const SizedBox(width: 8), Text(_value)],
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

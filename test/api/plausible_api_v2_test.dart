@@ -475,4 +475,134 @@ void main() {
       );
     });
   });
+
+  group('filters', () {
+    final StatsFilters source = StatsFilters.none.adding(<StatsFilter>[const StatsFilter('visit:source', 'Google')]);
+    final StatsFilters page = StatsFilters.none.adding(<StatsFilter>[const StatsFilter('event:page', '/pricing')]);
+
+    Future<Map<String, dynamic>> bodyOf(Future<void> Function(PlausibleApiV2 api) call, String response) async {
+      http.Request? captured;
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(response, 200);
+      });
+      await call(PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key'));
+      return jsonDecode(captured!.body) as Map<String, dynamic>;
+    }
+
+    const List<dynamic> wire = <dynamic>[
+      <dynamic>[
+        'is',
+        'visit:source',
+        <String>['Google'],
+      ],
+    ];
+
+    test('go out with the aggregate, the timeseries and the breakdown', () async {
+      final Map<String, dynamic> aggregate = await bodyOf(
+        (PlausibleApiV2 api) => api.aggregate('example.com', const DateRangeSel.d30(), filters: source),
+        await _fixture('v2_aggregate.json'),
+      );
+      final Map<String, dynamic> timeseries = await bodyOf(
+        (PlausibleApiV2 api) => api.timeseries('example.com', const DateRangeSel.d30(), filters: source),
+        '{"results": [], "meta": {"time_labels": []}}',
+      );
+      final Map<String, dynamic> breakdown = await bodyOf(
+        (PlausibleApiV2 api) =>
+            api.breakdown('example.com', const DateRangeSel.d30(), BreakdownDimension.referrer, filters: source),
+        '{"results": []}',
+      );
+
+      expect(aggregate['filters'], wire);
+      expect(timeseries['filters'], wire);
+      expect(breakdown['filters'], wire);
+      expect(breakdown['dimensions'], <String>['visit:referrer']);
+    });
+
+    test('a page filter leaves views per visit out, which the server refuses with one', () async {
+      late AggregateStats stats;
+      final Map<String, dynamic> body = await bodyOf((PlausibleApiV2 api) async {
+        stats = await api.aggregate('example.com', const DateRangeSel.d30(), filters: page);
+      }, '{"results": [{"metrics": [10, 12, 30, 40, 55], "dimensions": []}]}');
+
+      expect(body['metrics'], <String>['visitors', 'visits', 'pageviews', 'bounce_rate', 'visit_duration']);
+      expect(stats.visitors, 10);
+      expect(stats.visits, 12);
+      expect(stats.pageviews, 30);
+      expect(stats.viewsPerVisit, isNull);
+      expect(stats.bounceRate, 40);
+      expect(stats.visitDurationSeconds, 55);
+    });
+
+    test('imports left out over the filters are flagged, and only those', () async {
+      Future<bool> skipped(String reason) async {
+        late AggregateStats stats;
+        await bodyOf(
+          (PlausibleApiV2 api) async {
+            stats = await api.aggregate('example.com', const DateRangeSel.d30(), filters: source);
+          },
+          '{"results": [{"metrics": [1, 1, 1, 1, 1, 1], "dimensions": []}], '
+          '"meta": {"imports_included": false, "imports_skip_reason": "$reason"}}',
+        );
+        return stats.importsSkipped;
+      }
+
+      expect(await skipped('unsupported_query'), isTrue);
+      expect(await skipped('no_imported_data'), isFalse);
+      expect(await skipped('unsupported_interval'), isFalse);
+    });
+
+    test('a breakdown built without the imports is flagged, for that reason only', () async {
+      Future<bool> skipped(String reason) async {
+        late BreakdownResult result;
+        await bodyOf(
+          (PlausibleApiV2 api) async {
+            result = await api.breakdown(
+              'example.com',
+              const DateRangeSel.d30(),
+              BreakdownDimension.country,
+              filters: source,
+            );
+          },
+          '{"results": [{"metrics": [4], "dimensions": ["DE"]}], '
+          '"meta": {"imports_included": false, "imports_skip_reason": "$reason"}}',
+        );
+        return result.importsSkipped;
+      }
+
+      expect(await skipped('unsupported_query'), isTrue);
+      expect(await skipped('no_imported_data'), isFalse);
+    });
+
+    test('a version row keeps the browser and the version apart for filtering', () async {
+      final MockClient client = MockClient((http.Request request) async {
+        return http.Response('{"results": [{"metrics": [7], "dimensions": ["Chrome", "120.0"]}]}', 200);
+      });
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final BreakdownResult result = await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.browserVersion,
+      );
+
+      expect(result.rows.single.name, 'Chrome 120.0');
+      expect(result.rows.single.parts, <String>['Chrome', '120.0']);
+    });
+
+    test('one nameless region under a filter is an empty report, not a missing one', () async {
+      const String body = '{"results": [{"dimensions": [""], "metrics": [3]}]}';
+      final MockClient client = MockClient((http.Request request) async => http.Response(body, 200));
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final BreakdownResult result = await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        BreakdownDimension.region,
+        filters: source,
+      );
+
+      expect(result.rows, isEmpty);
+    });
+  });
 }

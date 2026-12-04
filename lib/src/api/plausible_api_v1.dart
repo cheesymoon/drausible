@@ -47,17 +47,24 @@ class PlausibleApiV1 implements PlausibleApi {
   bool _localGoalConversionRate = true;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
-    final _V1Response response = await _aggregateResponse(siteId, range);
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
+    final _V1Response response = await _aggregateResponse(siteId, range, filters);
     try {
       final Map<String, dynamic> results = response.json['results'] as Map<String, dynamic>;
       return AggregateStats(
         visitors: _metric(results, 'visitors').toInt(),
         pageviews: _metric(results, 'pageviews').toInt(),
         bounceRate: _metric(results, 'bounce_rate').toDouble(),
-        visitDurationSeconds: _metric(results, 'visit_duration').toInt(),
+        visitDurationSeconds: _optionalMetric(results, 'visit_duration')?.toInt(),
         visits: _optionalMetric(results, 'visits')?.toInt(),
         viewsPerVisit: _optionalMetric(results, 'views_per_visit')?.toDouble(),
+        // The only warning this request can draw: imported data left out
+        // because the filters can't be answered from it.
+        importsSkipped: response.json['warning'] is String,
       );
     } catch (_) {
       throw ServerException(response.statusCode);
@@ -67,18 +74,35 @@ class PlausibleApiV1 implements PlausibleApi {
   /// v1 answers 400 for a metric name it doesn't know, so a server older than
   /// `visits`/`views_per_visit` would lose the whole overview over two extras.
   /// The first 400 drops this server to the four metrics v1 has always had.
-  Future<_V1Response> _aggregateResponse(String siteId, DateRangeSel range) async {
-    if (!_extendedMetricsEnabled()) {
-      return _get(_aggregatePath, siteId, range, const <String, String>{'metrics': _classicMetrics});
-    }
+  Future<_V1Response> _aggregateResponse(String siteId, DateRangeSel range, StatsFilters filters) async {
+    Future<_V1Response> get(String metrics) =>
+        _get(_aggregatePath, siteId, range, filters, <String, String>{'metrics': metrics});
+    final bool extended = _extendedMetricsEnabled();
     try {
-      return await _get(_aggregatePath, siteId, range, const <String, String>{
-        'metrics': '$_classicMetrics,visits,views_per_visit',
-      });
+      // Views per visit is refused for a single page, by every version. Left
+      // out up front, or that 400 would cost the server both extras for good.
+      return await get(
+        !extended
+            ? _classicMetrics
+            : filters.has('event:page')
+            ? '$_classicMetrics,visits'
+            : '$_classicMetrics,visits,views_per_visit',
+      );
     } on ServerException catch (e) {
       if (e.statusCode != 400) rethrow;
-      _disableExtendedMetrics();
-      return _get(_aggregatePath, siteId, range, const <String, String>{'metrics': _classicMetrics});
+      // Under a goal filter servers from 2.1 on refuse everything counted per
+      // visit, the bounce rate and the duration included. That says nothing
+      // about the extras, and the two metrics left are better than an error.
+      if (filters.has('event:goal')) return get('visitors,pageviews');
+      if (!extended) rethrow;
+      final _V1Response response = await get(_classicMetrics);
+      // Only once the shorter request has worked, and brought numbers: a 400
+      // for another reason fails that one too, and shouldn't cost the server
+      // its extras.
+      final Object? results = response.json['results'];
+      final Object? visitors = results is Map<String, dynamic> ? results['visitors'] : null;
+      if (visitors is Map<String, dynamic> && visitors.containsKey('value')) _disableExtendedMetrics();
+      return response;
     }
   }
 
@@ -94,10 +118,14 @@ class PlausibleApiV1 implements PlausibleApi {
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async {
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     // No interval parameter: v1 only accepts day/month there and rejects hour
     // with a 400, so the server's own default per period is the one that works.
-    final _V1Response response = await _get('/api/v1/stats/timeseries', siteId, range, const <String, String>{
+    final _V1Response response = await _get('/api/v1/stats/timeseries', siteId, range, filters, const <String, String>{
       'metrics': 'visitors',
     });
     try {
@@ -126,6 +154,7 @@ class PlausibleApiV1 implements PlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async {
     if (dimension.v2Only) throw const UnsupportedReportException();
     // v1's "property" takes the same identifiers as v2's dimensions, and keys
@@ -133,7 +162,7 @@ class PlausibleApiV1 implements PlausibleApi {
     final String property = dimension.v2Dimension;
     final String rowKey = property.split(':').last;
     final bool isGoal = dimension == BreakdownDimension.goal;
-    Future<_V1Response> get(String metrics) => _get('/api/v1/stats/breakdown', siteId, range, <String, String>{
+    Future<_V1Response> get(String metrics) => _get('/api/v1/stats/breakdown', siteId, range, filters, <String, String>{
       'property': property,
       'metrics': metrics,
       'limit': '$limit',
@@ -170,7 +199,11 @@ class PlausibleApiV1 implements PlausibleApi {
           ),
         );
       }
-      return BreakdownResult(rows: rows, hasMore: results.length >= limit);
+      return BreakdownResult(
+        rows: rows,
+        hasMore: results.length >= limit,
+        importsSkipped: response.json['warning'] is String,
+      );
     } catch (_) {
       throw ServerException(response.statusCode);
     }
@@ -228,7 +261,13 @@ class PlausibleApiV1 implements PlausibleApi {
     }
   }
 
-  Future<_V1Response> _get(String path, String siteId, DateRangeSel range, Map<String, String> params) async {
+  Future<_V1Response> _get(
+    String path,
+    String siteId,
+    DateRangeSel range,
+    StatsFilters filters,
+    Map<String, String> params,
+  ) async {
     final String? date = range.v1Date;
     final Uri url = joinApiPath(_baseUrl, path).replace(
       queryParameters: <String, String>{
@@ -237,6 +276,7 @@ class PlausibleApiV1 implements PlausibleApi {
         if (date != null) 'date': date,
         // Same as include.imports on v2: imported data only counts when asked.
         'with_imported': 'true',
+        if (!filters.isEmpty) 'filters': filters.v1,
         ...params,
       },
     );

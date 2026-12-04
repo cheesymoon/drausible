@@ -22,11 +22,25 @@ class PlausibleApiV2 implements PlausibleApi {
   final bool _isProxied;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
+    final List<String> names = <String>[
+      'visitors',
+      'visits',
+      'pageviews',
+      // The server refuses this one for a single page.
+      if (!filters.has('event:page')) 'views_per_visit',
+      'bounce_rate',
+      'visit_duration',
+    ];
     final _QueryResponse response = await _query(<String, dynamic>{
       'site_id': siteId,
-      'metrics': const <String>['visitors', 'visits', 'pageviews', 'views_per_visit', 'bounce_rate', 'visit_duration'],
+      'metrics': names,
       'date_range': range.v2DateRange,
+      if (!filters.isEmpty) 'filters': filters.v2,
     });
     try {
       final List<dynamic> results = response.json['results'] as List<dynamic>;
@@ -34,13 +48,19 @@ class PlausibleApiV2 implements PlausibleApi {
       // Positional, in the order the metrics were requested. A range with no
       // traffic can report one as null, views/visit especially since it is a
       // ratio, and that is a zero rather than a broken response.
+      num? metric(String name) => _at(metrics, names.indexOf(name));
+      final dynamic meta = response.json['meta'];
       return AggregateStats(
-        visitors: _at(metrics, 0)?.toInt() ?? 0,
-        visits: _at(metrics, 1)?.toInt() ?? 0,
-        pageviews: _at(metrics, 2)?.toInt() ?? 0,
-        viewsPerVisit: _at(metrics, 3)?.toDouble() ?? 0,
-        bounceRate: _at(metrics, 4)?.toDouble() ?? 0,
-        visitDurationSeconds: _at(metrics, 5)?.toInt() ?? 0,
+        visitors: metric('visitors')?.toInt() ?? 0,
+        visits: metric('visits')?.toInt() ?? 0,
+        pageviews: metric('pageviews')?.toInt() ?? 0,
+        // Null only when it wasn't asked for, and then the card is left out.
+        viewsPerVisit: names.contains('views_per_visit') ? metric('views_per_visit')?.toDouble() ?? 0 : null,
+        bounceRate: metric('bounce_rate')?.toDouble() ?? 0,
+        visitDurationSeconds: metric('visit_duration')?.toInt() ?? 0,
+        // Only this reason. A site with nothing imported gives another, and
+        // that isn't something left out.
+        importsSkipped: meta is Map<String, dynamic> && meta['imports_skip_reason'] == 'unsupported_query',
       );
     } catch (_) {
       throw ServerException(response.statusCode);
@@ -49,17 +69,22 @@ class PlausibleApiV2 implements PlausibleApi {
 
   // Null for a short row or a null entry; the caller decides what that means.
   num? _at(List<dynamic> metrics, int index) {
-    if (index >= metrics.length) return null;
+    if (index < 0 || index >= metrics.length) return null;
     final dynamic value = metrics[index];
     return value is num ? value : null;
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async {
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     final _QueryResponse response = await _query(<String, dynamic>{
       'site_id': siteId,
       'metrics': const <String>['visitors'],
       'date_range': range.v2DateRange,
+      if (!filters.isEmpty) 'filters': filters.v2,
       'dimensions': <String>[range.timeDimension],
       'include': const <String, dynamic>{'time_labels': true},
     });
@@ -89,6 +114,7 @@ class PlausibleApiV2 implements PlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async {
     final String? parent = dimension.parent;
     final String? metric = dimension.metric;
@@ -105,6 +131,7 @@ class PlausibleApiV2 implements PlausibleApi {
         ],
         'date_range': range.v2DateRange,
         'dimensions': dimensions,
+        if (!filters.isEmpty) 'filters': filters.v2,
         // By name among equals. Without it rows with the same count can swap
         // places between two requests, and a paged list would then show one
         // twice and lose another. Goals go without: the server refuses to
@@ -143,6 +170,7 @@ class PlausibleApiV2 implements PlausibleApi {
             // A visit with no browser at all has no version either, and one
             // "(not set)" says so.
             name: names.toSet().join(' '),
+            parts: parent == null ? null : names.cast<String>(),
             visitors: (metrics[0] as num).toInt(),
             // Null for a page nobody scrolled or stayed on long enough to
             // measure.
@@ -158,8 +186,17 @@ class PlausibleApiV2 implements PlausibleApi {
     // Without a city database every visit lands in one nameless row, and that
     // row is all the server ever sends for these two.
     final bool isPlace = dimension == BreakdownDimension.region || dimension == BreakdownDimension.city;
-    if (isPlace && page == 1 && results.isNotEmpty && rows.isEmpty) throw const UnsupportedReportException();
-    return BreakdownResult(rows: rows, hasMore: results.length >= limit);
+    // Under a filter it can just as well be a handful of visits the database
+    // couldn't place, and that is an empty list.
+    if (isPlace && filters.isEmpty && page == 1 && results.isNotEmpty && rows.isEmpty) {
+      throw const UnsupportedReportException();
+    }
+    final dynamic meta = response.json['meta'];
+    return BreakdownResult(
+      rows: rows,
+      hasMore: results.length >= limit,
+      importsSkipped: meta is Map<String, dynamic> && meta['imports_skip_reason'] == 'unsupported_query',
+    );
   }
 
   // Imported data (from Google Analytics or a CSV) only counts when a query

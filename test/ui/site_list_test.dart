@@ -44,7 +44,11 @@ class _GatedApi extends _OneSiteApi {
   final Future<void> gate;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     await gate;
     return AggregateStats(visitors: 0, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
   }
@@ -52,13 +56,21 @@ class _GatedApi extends _OneSiteApi {
 
 class _OneSiteApi implements PlausibleApi {
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
     if (siteId != 'example.com') throw const UnauthorizedException();
     return AggregateStats(visitors: 0, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async => <TimeseriesPoint>[];
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async => <TimeseriesPoint>[];
 
   @override
   Future<BreakdownResult> breakdown(
@@ -67,6 +79,7 @@ class _OneSiteApi implements PlausibleApi {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async => BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
 }
 

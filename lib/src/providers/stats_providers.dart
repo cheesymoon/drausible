@@ -141,17 +141,23 @@ class OverviewData {
   final List<TimeseriesPoint> timeseries;
 }
 
-final AutoDisposeFutureProviderFamily<OverviewData, ({String serverId, String siteId, DateRangeSel range})>
+final AutoDisposeFutureProviderFamily<
+  OverviewData,
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters})
+>
 overviewProvider = FutureProvider.autoDispose
-    .family<OverviewData, ({String serverId, String siteId, DateRangeSel range})>((ref, args) async {
+    .family<OverviewData, ({String serverId, String siteId, DateRangeSel range, StatsFilters filters})>((
+      ref,
+      args,
+    ) async {
       final ConfigState config = ref.watch(configProvider);
       final Server server = _serverById(config, args.serverId);
       final Site site = _siteById(config, args.siteId);
       final StatsRepository repository = ref.watch(statsRepositoryProvider);
 
       final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
-        repository.aggregate(server, site, args.range),
-        repository.timeseries(server, site, args.range),
+        repository.aggregate(server, site, args.range, filters: args.filters),
+        repository.timeseries(server, site, args.range, filters: args.filters),
       ]);
 
       return OverviewData(aggregate: results[0] as AggregateStats, timeseries: results[1] as List<TimeseriesPoint>);
@@ -167,13 +173,13 @@ const int breakdownListPageSize = 100;
 /// The top rows of one breakdown, for its tab on the dashboard.
 final AutoDisposeFutureProviderFamily<
   BreakdownResult,
-  ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension})
 >
 breakdownProvider = FutureProvider.autoDispose
-    .family<BreakdownResult, ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})>((
-      ref,
-      args,
-    ) async {
+    .family<
+      BreakdownResult,
+      ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension})
+    >((ref, args) async {
       final ConfigState config = ref.watch(configProvider);
       final Server server = _serverById(config, args.serverId);
       final Site site = _siteById(config, args.siteId);
@@ -187,24 +193,33 @@ breakdownProvider = FutureProvider.autoDispose
         // to offer. UTM gets another on top, for the placeholder row that
         // goes.
         limit: breakdownTabRows + (args.dimension.isUtm ? 2 : 1),
+        filters: args.filters,
       );
       return BreakdownResult(
         rows: result.rows.take(breakdownTabRows).toList(),
         // A page the server filled counts too: with a nameless row dropped
         // from it, the rows left can fit the tab while more wait behind them.
         hasMore: result.rows.length > breakdownTabRows || result.hasMore,
+        importsSkipped: result.importsSkipped,
       );
     });
 
 /// One page of the full list, counted from 1.
 final AutoDisposeFutureProviderFamily<
   BreakdownResult,
-  ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension, int page})
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension, int page})
 >
 breakdownListProvider = FutureProvider.autoDispose
     .family<
       BreakdownResult,
-      ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension, int page})
+      ({
+        String serverId,
+        String siteId,
+        DateRangeSel range,
+        StatsFilters filters,
+        BreakdownDimension dimension,
+        int page,
+      })
     >((ref, args) async {
       final ConfigState config = ref.watch(configProvider);
       final Server server = _serverById(config, args.serverId);
@@ -217,6 +232,7 @@ breakdownListProvider = FutureProvider.autoDispose
         args.dimension,
         limit: breakdownListPageSize,
         page: args.page,
+        filters: args.filters,
       );
     });
 

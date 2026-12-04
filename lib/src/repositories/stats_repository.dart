@@ -14,6 +14,7 @@ typedef _CacheKey = ({
   String serverId,
   String siteDomain,
   DateRangeSel range,
+  StatsFilters filters,
   String kind,
   BreakdownDimension? dimension,
   int? limit,
@@ -71,8 +72,14 @@ class StatsRepository {
   final Map<String, int> _inFlight = <String, int>{};
   final Set<String> _reportWhenQuiet = <String>{};
 
-  Future<AggregateStats> aggregate(Server server, Site site, DateRangeSel range, {bool refresh = false}) {
-    return _aggregate(server, site.domain, range, refresh: refresh);
+  Future<AggregateStats> aggregate(
+    Server server,
+    Site site,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+    bool refresh = false,
+  }) {
+    return _aggregate(server, site.domain, range, filters: filters, refresh: refresh);
   }
 
   /// Asks for today's visitors once, before a site is added. Plausible answers
@@ -100,11 +107,18 @@ class StatsRepository {
     }
   }
 
-  Future<AggregateStats> _aggregate(Server server, String domain, DateRangeSel range, {bool refresh = false}) {
+  Future<AggregateStats> _aggregate(
+    Server server,
+    String domain,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+    bool refresh = false,
+  }) {
     final _CacheKey key = (
       serverId: server.id,
       siteDomain: domain,
       range: range,
+      filters: filters,
       kind: 'aggregate',
       dimension: null,
       limit: null,
@@ -112,15 +126,22 @@ class StatsRepository {
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
-      return api.aggregate(domain, range);
+      return api.aggregate(domain, range, filters: filters);
     });
   }
 
-  Future<List<TimeseriesPoint>> timeseries(Server server, Site site, DateRangeSel range, {bool refresh = false}) {
+  Future<List<TimeseriesPoint>> timeseries(
+    Server server,
+    Site site,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+    bool refresh = false,
+  }) {
     final _CacheKey key = (
       serverId: server.id,
       siteDomain: site.domain,
       range: range,
+      filters: filters,
       kind: 'timeseries',
       dimension: null,
       limit: null,
@@ -128,7 +149,7 @@ class StatsRepository {
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
-      return api.timeseries(site.domain, range);
+      return api.timeseries(site.domain, range, filters: filters);
     });
   }
 
@@ -139,12 +160,14 @@ class StatsRepository {
     BreakdownDimension dimension, {
     int limit = 15,
     int page = 1,
+    StatsFilters filters = StatsFilters.none,
     bool refresh = false,
   }) {
     final _CacheKey key = (
       serverId: server.id,
       siteDomain: site.domain,
       range: range,
+      filters: filters,
       kind: 'breakdown',
       dimension: dimension,
       limit: limit,
@@ -152,14 +175,23 @@ class StatsRepository {
     );
     return _cached(server, key, refresh, () async {
       final PlausibleApi api = await _apiFor(server);
-      final BreakdownResult result = await api.breakdown(site.domain, range, dimension, limit: limit, page: page);
+      final BreakdownResult result = await api.breakdown(
+        site.domain,
+        range,
+        dimension,
+        limit: limit,
+        page: page,
+        filters: filters,
+      );
       if (dimension != BreakdownDimension.goal) return result;
       if (result.rows.every((BreakdownRow row) => row.conversionRate != null)) return result;
       // A server too old to work the rate out leaves it to the app: the share
       // of the range's visitors, which the overview has usually just fetched.
+      // A filter on a goal stays out of that total, or every rate would be
+      // measured against the people who reached that goal.
       final int total;
       try {
-        total = (await _aggregate(server, site.domain, range)).visitors;
+        total = (await _aggregate(server, site.domain, range, filters: filters.without('event:goal'))).visitors;
       } on ApiException {
         // The goals themselves loaded, and are worth showing without a rate.
         return result;
@@ -178,6 +210,7 @@ class StatsRepository {
             ),
         ],
         hasMore: result.hasMore,
+        importsSkipped: result.importsSkipped,
       );
     });
   }

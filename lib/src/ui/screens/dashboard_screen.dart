@@ -623,7 +623,7 @@ class _TimeseriesChart extends StatelessWidget {
               getTooltipItems: (List<LineBarSpot> spots) => <LineTooltipItem>[
                 for (final LineBarSpot spot in spots)
                   LineTooltipItem(
-                    '${DateFormat('d MMM').format(points[spot.x.toInt()].time)} · ${spot.y.toInt()} visitors',
+                    '${chartPointLabel(points[spot.x.toInt()].time, range)} · ${spot.y.toInt()} visitors',
                     const TextStyle(color: Colors.white),
                   ),
               ],
@@ -654,6 +654,13 @@ class _TimeseriesChart extends StatelessWidget {
     );
   }
 }
+
+/// When a point on the chart is, as its tooltip says it. Hourly points get
+/// the hour too: the axis shows only hours, and the last 24 hours usually
+/// cross midnight.
+@visibleForTesting
+String chartPointLabel(DateTime time, DateRangeSel range) =>
+    DateFormat(range.timeDimension == 'time:hour' ? 'd MMM, HH:00' : 'd MMM').format(time);
 
 typedef _BottomAxis = ({String Function(DateTime) label, double interval});
 

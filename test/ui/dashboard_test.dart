@@ -183,6 +183,14 @@ void main() {
     expect(find.text(NumberFormat.compact().format(1423)), findsNothing);
   });
 
+  test('an hourly point on the chart is labelled with its hour, a daily one with its date', () {
+    final DateTime time = DateTime(2026, 12, 8, 23);
+
+    expect(chartPointLabel(time, DateRangeSel.last24h(DateTime(2026, 12, 9, 10))), '8 Dec, 23:00');
+    expect(chartPointLabel(time, const DateRangeSel.day()), '8 Dec, 23:00');
+    expect(chartPointLabel(time, const DateRangeSel.d7()), '8 Dec');
+  });
+
   testWidgets('the Last 24 hours chip asks for the hours up to now', (WidgetTester tester) async {
     final DateRangeSel last24h = DateRangeSel.last24h(DateTime.now());
     await _pump(tester, <Override>[

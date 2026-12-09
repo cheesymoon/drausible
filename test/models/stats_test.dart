@@ -78,6 +78,12 @@ void main() {
     expect(const StatsFilter('event:goal', 'a==b').fitsV1, isFalse);
   });
 
+  test('a property name v1 cannot carry keeps the filter off v1, whatever the value', () {
+    expect(const StatsFilter('event:props:plan==tier', 'Pro').fitsV1, isFalse);
+    expect(const StatsFilter('event:props:a;b', 'Pro').fitsV1, isFalse);
+    expect(const StatsFilter('event:props:plan', 'Pro').fitsV1, isTrue);
+  });
+
   group('filtersFor', () {
     test('a plain row filters on its own dimension', () {
       expect(BreakdownDimension.country.filtersFor(BreakdownRow(name: 'DE', visitors: 1)), <StatsFilter>[
@@ -100,5 +106,37 @@ void main() {
         const StatsFilter('visit:browser_version', '120.0'),
       ]);
     });
+  });
+
+  group('custom properties', () {
+    test('two reports on the same property are equal, so they hit the same cache entry', () {
+      const String name = 'author';
+      final BreakdownDimension a = BreakdownDimension.property(name);
+      final BreakdownDimension b = BreakdownDimension.property(name);
+
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(a, isNot(const BreakdownDimension.property('plan')));
+      expect(a.propertyName, 'author');
+      expect(BreakdownDimension.page.propertyName, isNull);
+    });
+
+    test('a row filters on its value of the property', () {
+      expect(
+        const BreakdownDimension.property('author').filtersFor(BreakdownRow(name: 'Jane', visitors: 1)),
+        <StatsFilter>[const StatsFilter('event:props:author', 'Jane')],
+      );
+    });
+
+    test('scroll depth and top pages stay apart, sharing a dimension', () {
+      expect(BreakdownDimension.scrollDepth, isNot(BreakdownDimension.page));
+    });
+  });
+
+  test('valueOf reads what a dimension is filtered on', () {
+    final StatsFilters filters = StatsFilters.none.adding(<StatsFilter>[const StatsFilter('event:goal', '404')]);
+
+    expect(filters.valueOf('event:goal'), '404');
+    expect(filters.valueOf('event:page'), isNull);
   });
 }

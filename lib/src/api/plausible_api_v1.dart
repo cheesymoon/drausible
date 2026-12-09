@@ -58,7 +58,7 @@ class PlausibleApiV1 implements PlausibleApi {
       return AggregateStats(
         visitors: _metric(results, 'visitors').toInt(),
         pageviews: _metric(results, 'pageviews').toInt(),
-        bounceRate: _metric(results, 'bounce_rate').toDouble(),
+        bounceRate: _optionalMetric(results, 'bounce_rate')?.toDouble(),
         visitDurationSeconds: _optionalMetric(results, 'visit_duration')?.toInt(),
         visits: _optionalMetric(results, 'visits')?.toInt(),
         viewsPerVisit: _optionalMetric(results, 'views_per_visit')?.toDouble(),
@@ -90,10 +90,15 @@ class PlausibleApiV1 implements PlausibleApi {
       );
     } on ServerException catch (e) {
       if (e.statusCode != 400) rethrow;
-      // Under a goal filter servers from 2.1 on refuse everything counted per
-      // visit, the bounce rate and the duration included. That says nothing
-      // about the extras, and the two metrics left are better than an error.
-      if (filters.has('event:goal')) return get('visitors,pageviews');
+      // Under a goal or a property filter servers refuse everything counted
+      // per visit, the bounce rate and the duration included. That says
+      // nothing about the extras, and the two metrics left are better than an
+      // error.
+      final bool eventFiltered = filters.items.any(
+        (StatsFilter filter) =>
+            filter.dimension == 'event:goal' || filter.dimension.startsWith(BreakdownDimension.propertyPrefix),
+      );
+      if (eventFiltered) return get('visitors,pageviews');
       if (!extended) rethrow;
       final _V1Response response = await get(_classicMetrics);
       // Only once the shorter request has worked, and brought numbers: a 400
@@ -159,8 +164,9 @@ class PlausibleApiV1 implements PlausibleApi {
     if (dimension.v2Only) throw const UnsupportedReportException();
     // v1's "property" takes the same identifiers as v2's dimensions, and keys
     // each result row by the segment after the colon ("event:page" -> "page").
+    // A custom property by its whole name, which may have a colon of its own.
     final String property = dimension.v2Dimension;
-    final String rowKey = property.split(':').last;
+    final String rowKey = dimension.propertyName ?? property.split(':').last;
     final bool isGoal = dimension == BreakdownDimension.goal;
     Future<_V1Response> get(String metrics) => _get('/api/v1/stats/breakdown', siteId, range, filters, <String, String>{
       'property': property,

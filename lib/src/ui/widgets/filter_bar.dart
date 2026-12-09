@@ -29,7 +29,10 @@ const Map<String, String> _dimensionNames = <String, String>{
 
 /// A filter in words, as in "Page is /pricing".
 String filterLabel(StatsFilter filter) {
-  final String name = _dimensionNames[filter.dimension] ?? filter.dimension;
+  // A custom property goes by the name it was typed in with.
+  final String name = filter.dimension.startsWith(BreakdownDimension.propertyPrefix)
+      ? filter.dimension.substring(BreakdownDimension.propertyPrefix.length)
+      : _dimensionNames[filter.dimension] ?? filter.dimension;
   // Countries are filtered by code and read by name.
   final String value = filter.dimension == 'visit:country' ? countryName(filter.value) : filter.value;
   return '$name is $value';

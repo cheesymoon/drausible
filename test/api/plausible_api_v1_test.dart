@@ -404,6 +404,25 @@ void main() {
       expect(asked.sublist(2), <String>['visitors,events']);
     });
 
+    test('a custom property reads its rows by the property name, colon and all', () async {
+      http.Request? captured;
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response('{"results": [{"post:author": "Jane", "visitors": 12}]}', 200);
+      });
+      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        const BreakdownDimension.property('post:author'),
+      )).rows;
+
+      expect(captured!.url.queryParameters['property'], 'event:props:post:author');
+      expect(rows.single.name, 'Jane');
+      expect(rows.single.visitors, 12);
+    });
+
     test('a report only v2 has is turned down without asking the server', () async {
       int requests = 0;
       final MockClient client = MockClient((http.Request request) async {
@@ -652,37 +671,43 @@ void main() {
       expect(stats.importsSkipped, isTrue);
     });
 
-    test('a goal filter refused with the per-visit metrics is asked again without them', () async {
-      final List<http.Request> requests = <http.Request>[];
-      final MockClient client = MockClient((http.Request request) async {
-        requests.add(request);
-        final Map<String, String> query = request.url.queryParameters;
-        if (query.containsKey('filters') && query['metrics']!.contains('bounce_rate')) {
-          return http.Response('{"error":"Session metric `bounce_rate` cannot be queried"}', 400);
-        }
-        return query.containsKey('filters')
-            ? http.Response('{"results": {"pageviews": {"value": 0}, "visitors": {"value": 62}}}', 200)
-            : http.Response(await _fixture('v1_aggregate.json'), 200);
+    for (final StatsFilter filter in <StatsFilter>[
+      const StatsFilter('event:goal', 'Signup'),
+      const StatsFilter('event:props:author', 'Jane'),
+    ]) {
+      test('a filter on ${filter.dimension} refused with the per-visit metrics is asked again without them', () async {
+        final List<http.Request> requests = <http.Request>[];
+        final MockClient client = MockClient((http.Request request) async {
+          requests.add(request);
+          final Map<String, String> query = request.url.queryParameters;
+          if (query.containsKey('filters') && query['metrics']!.contains('bounce_rate')) {
+            return http.Response('{"error":"Session metric `bounce_rate` cannot be queried"}', 400);
+          }
+          return query.containsKey('filters')
+              ? http.Response('{"results": {"pageviews": {"value": 0}, "visitors": {"value": 62}}}', 200)
+              : http.Response(await _fixture('v1_aggregate.json'), 200);
+        });
+        final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+        final AggregateStats stats = await api.aggregate(
+          'example.com',
+          const DateRangeSel.d30(),
+          filters: StatsFilters.none.adding(<StatsFilter>[filter]),
+        );
+
+        expect(requests, hasLength(2));
+        expect(requests[1].url.queryParameters['metrics'], 'visitors,pageviews');
+        expect(requests[1].url.queryParameters['filters'], '${filter.dimension}==${filter.value}');
+        expect(stats.visitors, 62);
+        expect(stats.visitDurationSeconds, isNull);
+        expect(stats.visits, isNull);
+        expect(stats.bounceRate, isNull);
+
+        // The refusal was about the filter, not about the newer metrics.
+        await api.aggregate('example.com', const DateRangeSel.d30());
+        expect(requests[2].url.queryParameters['metrics'], contains('views_per_visit'));
       });
-      final PlausibleApiV1 api = PlausibleApiV1(client, Uri.parse('https://plausible.example.org'), 'secret-key');
-
-      final AggregateStats stats = await api.aggregate(
-        'example.com',
-        const DateRangeSel.d30(),
-        filters: StatsFilters.none.adding(<StatsFilter>[const StatsFilter('event:goal', 'Signup')]),
-      );
-
-      expect(requests, hasLength(2));
-      expect(requests[1].url.queryParameters['metrics'], 'visitors,pageviews');
-      expect(requests[1].url.queryParameters['filters'], 'event:goal==Signup');
-      expect(stats.visitors, 62);
-      expect(stats.visitDurationSeconds, isNull);
-      expect(stats.visits, isNull);
-
-      // The refusal was about the goal, not about the newer metrics.
-      await api.aggregate('example.com', const DateRangeSel.d30());
-      expect(requests[2].url.queryParameters['metrics'], contains('views_per_visit'));
-    });
+    }
 
     test('a warning on a breakdown means the same for its rows', () async {
       Future<bool> skipped(String body) async {

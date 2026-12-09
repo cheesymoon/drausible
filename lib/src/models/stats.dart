@@ -13,7 +13,10 @@ class AggregateStats {
 
   final int visitors;
   final int pageviews;
-  final double bounceRate;
+
+  /// Null where the server wouldn't count it: v1 under a goal or a property
+  /// filter.
+  final double? bounceRate;
 
   /// Null where the server wouldn't count it: v1 from 2.1 on, under a goal
   /// filter.
@@ -44,8 +47,11 @@ class StatsFilter {
   /// and answers as if there were none. Spaces at either end it trims off,
   /// and then looks for another value. A goal keeps its stars: a pageview
   /// goal such as "Visit /blog**" is named with them.
+  /// A property name goes into the string as it is, so the same goes for it.
   bool get fitsV1 =>
-      !value.contains(RegExp(dimension == 'event:goal' ? r'==|!=|;' : r'==|!=|[;*]')) && value == value.trim();
+      !value.contains(RegExp(dimension == 'event:goal' ? r'==|!=|;' : r'==|!=|[;*]')) &&
+      value == value.trim() &&
+      !dimension.contains(RegExp(r'==|!=|;'));
 
   @override
   bool operator ==(Object other) => other is StatsFilter && other.dimension == dimension && other.value == value;
@@ -66,6 +72,14 @@ class StatsFilters {
   bool get isEmpty => items.isEmpty;
 
   bool has(String dimension) => items.any((StatsFilter filter) => filter.dimension == dimension);
+
+  /// The value [dimension] is filtered on, if it is.
+  String? valueOf(String dimension) {
+    for (final StatsFilter filter in items) {
+      if (filter.dimension == dimension) return filter.value;
+    }
+    return null;
+  }
 
   /// With [added] on top. A dimension holds one value at a time, so a new one
   /// takes the place of the old.
@@ -164,37 +178,55 @@ class BreakdownResult {
 }
 
 /// One report on the dashboard. Most are a single dimension counted in
-/// visitors; a few add a second dimension or a second metric to one.
-enum BreakdownDimension {
-  page('event:page'),
-  entryPage('visit:entry_page'),
-  exitPage('visit:exit_page'),
-  hostname('event:hostname', v2Only: true),
-  scrollDepth('event:page', metric: 'scroll_depth', v2Only: true),
-  timeOnPage('event:page', metric: 'time_on_page', v2Only: true),
-  source('visit:source'),
+/// visitors; a few add a second dimension or a second metric to one. Custom
+/// properties are reports too, made up from a name the user typed in.
+class BreakdownDimension {
+  static const BreakdownDimension page = BreakdownDimension._('event:page');
+  static const BreakdownDimension entryPage = BreakdownDimension._('visit:entry_page');
+  static const BreakdownDimension exitPage = BreakdownDimension._('visit:exit_page');
+  static const BreakdownDimension hostname = BreakdownDimension._('event:hostname', v2Only: true);
+  static const BreakdownDimension scrollDepth = BreakdownDimension._(
+    'event:page',
+    metric: 'scroll_depth',
+    v2Only: true,
+  );
+  static const BreakdownDimension timeOnPage = BreakdownDimension._('event:page', metric: 'time_on_page', v2Only: true);
+  static const BreakdownDimension source = BreakdownDimension._('visit:source');
   // Shown in place of the sources once one of them is filtered on.
-  referrer('visit:referrer'),
-  channel('visit:channel', v2Only: true),
-  utmMedium('visit:utm_medium'),
-  utmSource('visit:utm_source'),
-  utmCampaign('visit:utm_campaign'),
-  utmContent('visit:utm_content'),
-  utmTerm('visit:utm_term'),
-  country('visit:country'),
+  static const BreakdownDimension referrer = BreakdownDimension._('visit:referrer');
+  static const BreakdownDimension channel = BreakdownDimension._('visit:channel', v2Only: true);
+  static const BreakdownDimension utmMedium = BreakdownDimension._('visit:utm_medium');
+  static const BreakdownDimension utmSource = BreakdownDimension._('visit:utm_source');
+  static const BreakdownDimension utmCampaign = BreakdownDimension._('visit:utm_campaign');
+  static const BreakdownDimension utmContent = BreakdownDimension._('visit:utm_content');
+  static const BreakdownDimension utmTerm = BreakdownDimension._('visit:utm_term');
+  static const BreakdownDimension country = BreakdownDimension._('visit:country');
   // The plain region and city dimensions answer with codes and ids. Only v2
   // has these two, which answer with names.
-  region('visit:region_name', v2Only: true),
-  city('visit:city_name', v2Only: true),
-  device('visit:device'),
-  browser('visit:browser'),
-  browserVersion('visit:browser_version', parent: 'visit:browser', v2Only: true),
-  os('visit:os'),
-  osVersion('visit:os_version', parent: 'visit:os', v2Only: true),
+  static const BreakdownDimension region = BreakdownDimension._('visit:region_name', v2Only: true);
+  static const BreakdownDimension city = BreakdownDimension._('visit:city_name', v2Only: true);
+  static const BreakdownDimension device = BreakdownDimension._('visit:device');
+  static const BreakdownDimension browser = BreakdownDimension._('visit:browser');
+  static const BreakdownDimension browserVersion = BreakdownDimension._(
+    'visit:browser_version',
+    parent: 'visit:browser',
+    v2Only: true,
+  );
+  static const BreakdownDimension os = BreakdownDimension._('visit:os');
+  static const BreakdownDimension osVersion = BreakdownDimension._(
+    'visit:os_version',
+    parent: 'visit:os',
+    v2Only: true,
+  );
   // Rows carry the number of conversions and the conversion rate as well.
-  goal('event:goal');
+  static const BreakdownDimension goal = BreakdownDimension._('event:goal');
 
-  const BreakdownDimension(this.v2Dimension, {this.parent, this.metric, this.v2Only = false});
+  /// The values of one custom property.
+  const BreakdownDimension.property(String name) : this._('$propertyPrefix$name');
+
+  static const String propertyPrefix = 'event:props:';
+
+  const BreakdownDimension._(this.v2Dimension, {this.parent, this.metric, this.v2Only = false});
 
   final String v2Dimension;
 
@@ -215,6 +247,10 @@ enum BreakdownDimension {
   /// API clients drop. Whoever needs a full top list asks for one row more.
   bool get isUtm => v2Dimension.startsWith('visit:utm_');
 
+  /// The custom property this report lists, if it is one.
+  String? get propertyName =>
+      v2Dimension.startsWith(propertyPrefix) ? v2Dimension.substring(propertyPrefix.length) : null;
+
   /// What narrows the stats down to [row] of this report. A version takes two,
   /// since the same number turns up under several browsers.
   List<StatsFilter> filtersFor(BreakdownRow row) {
@@ -225,4 +261,19 @@ enum BreakdownDimension {
     }
     return <StatsFilter>[StatsFilter(parent, parts[0]), StatsFilter(v2Dimension, parts[1])];
   }
+
+  // Used in cache keys and Riverpod family args, and a property report is
+  // made anew for every build.
+  @override
+  bool operator ==(Object other) =>
+      other is BreakdownDimension &&
+      other.v2Dimension == v2Dimension &&
+      other.parent == parent &&
+      other.metric == metric;
+
+  @override
+  int get hashCode => Object.hash(v2Dimension, parent, metric);
+
+  @override
+  String toString() => metric == null ? v2Dimension : '$v2Dimension:$metric';
 }

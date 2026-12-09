@@ -76,6 +76,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ).showSnackBar(SnackBar(content: Text('This server can\'t filter on "${filter.value}"')));
         return;
       }
+      // A v1 server applies only the first property filter and quietly drops
+      // the rest.
+      bool isProperty(String dimension) => dimension.startsWith(BreakdownDimension.propertyPrefix);
+      final bool secondProperty = filters.any(
+        (StatsFilter added) =>
+            isProperty(added.dimension) &&
+            _filters.items.any((StatsFilter held) => isProperty(held.dimension) && held.dimension != added.dimension),
+      );
+      if (secondProperty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('This server can filter on one property at a time')));
+        return;
+      }
     }
     setState(() => _filters = _filters.adding(filters));
   }
@@ -402,6 +416,7 @@ class _MetricGrid extends StatelessWidget {
     final int? visits = stats.visits;
     final double? viewsPerVisit = stats.viewsPerVisit;
     final int? visitDuration = stats.visitDurationSeconds;
+    final double? bounceRate = stats.bounceRate;
     // 2 columns on portrait phones, 3 columns when there's width for it
     // (landscape, tablets, split screen).
     return LayoutBuilder(
@@ -425,12 +440,13 @@ class _MetricGrid extends StatelessWidget {
             ),
             if (viewsPerVisit != null)
               _MetricCard(label: 'Views / visit', value: _formatDecimal(viewsPerVisit), tone: _CardTone.neutral),
-            _MetricCard(
-              label: 'Bounce rate',
-              value: '${stats.bounceRate.round()}%',
-              tone: _CardTone.primary,
-              faded: goalFiltered,
-            ),
+            if (bounceRate != null)
+              _MetricCard(
+                label: 'Bounce rate',
+                value: '${bounceRate.round()}%',
+                tone: _CardTone.primary,
+                faded: goalFiltered,
+              ),
             if (visitDuration != null)
               _MetricCard(label: 'Visit duration', value: formatDuration(visitDuration), tone: _CardTone.secondary),
           ],
@@ -785,7 +801,7 @@ class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderState
 @visibleForTesting
 const Key breakdownTabContentKey = Key('breakdown-tab-content');
 
-/// TabBar for Pages/Sources/Countries/Devices/Goals. There is no TabBarView: the screen is
+/// TabBar for Pages/Sources/Countries/Devices/Goals/Properties. There is no TabBarView: the screen is
 /// one SingleChildScrollView, so only the selected tab's list is built below
 /// the bar, which is also what makes the other tabs' providers lazy. Swiping
 /// moves between them anyway, and the content sits on a minimum height so
@@ -807,7 +823,7 @@ class _BreakdownTabs extends StatelessWidget {
   final StatsFilters filters;
   final ValueChanged<List<StatsFilter>> onFilter;
 
-  static const List<String> _labels = <String>['Pages', 'Sources', 'Countries', 'Devices', 'Goals'];
+  static const List<String> _labels = <String>['Pages', 'Sources', 'Countries', 'Devices', 'Goals', 'Properties'];
 
   /// Roughly five rows. The tabs hold very different row counts, so without a
   /// floor the page lurches every time you switch to a shorter one.
@@ -883,7 +899,8 @@ class _BreakdownTabs extends StatelessWidget {
 typedef _Option = ({BreakdownDimension dimension, String short, String title});
 
 /// The reports of each tab, in the order of the tab bar. The first of each is
-/// the one the tab opens on.
+/// the one the tab opens on. Properties, the last tab, is made up from the
+/// site's own names and isn't here.
 const List<List<_Option>> _tabOptions = <List<_Option>>[
   <_Option>[
     (dimension: BreakdownDimension.page, short: 'Top', title: 'Top pages'),
@@ -918,6 +935,14 @@ const List<List<_Option>> _tabOptions = <List<_Option>>[
 ];
 
 const _Option _referrers = (dimension: BreakdownDimension.referrer, short: 'Referrers', title: 'Top referrers');
+
+/// Goals the Plausible script sends with a property of its own, and the list
+/// the Goals tab turns into while one of them is filtered on.
+const Map<String, _Option> _goalDrillDowns = <String, _Option>{
+  'Outbound Link: Click': (dimension: BreakdownDimension.property('url'), short: 'Links', title: 'Outbound links'),
+  'File Download': (dimension: BreakdownDimension.property('url'), short: 'Files', title: 'File downloads'),
+  '404': (dimension: BreakdownDimension.property('path'), short: 'Pages', title: 'Pages not found'),
+};
 
 class _SelectedBreakdownTab extends StatefulWidget {
   const _SelectedBreakdownTab({
@@ -968,6 +993,16 @@ class _SelectedBreakdownTabState extends State<_SelectedBreakdownTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (_index == _tabOptions.length) {
+      return _PropertiesTab(
+        serverId: widget.serverId,
+        siteId: widget.siteId,
+        siteTitle: widget.siteTitle,
+        range: widget.range,
+        filters: widget.filters,
+        onFilter: widget.onFilter,
+      );
+    }
     return _SwitchedBreakdownTab(
       // Keyed per tab: they are all the same widget type, and without a key
       // the report picked on one tab would carry over to the next.
@@ -994,6 +1029,7 @@ class _SwitchedBreakdownTab extends ConsumerStatefulWidget {
     required this.filters,
     required this.onFilter,
     required this.options,
+    this.action,
     super.key,
   });
 
@@ -1004,6 +1040,10 @@ class _SwitchedBreakdownTab extends ConsumerStatefulWidget {
   final StatsFilters filters;
   final ValueChanged<List<StatsFilter>> onFilter;
   final List<_Option> options;
+
+  /// A button at the end of the switch, for a tab whose reports can be
+  /// changed.
+  final Widget? action;
 
   @override
   ConsumerState<_SwitchedBreakdownTab> createState() => _SwitchedBreakdownTabState();
@@ -1035,14 +1075,22 @@ class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
         !isV1 &&
         (ref.watch(placesSupportedProvider((serverId: widget.serverId, siteId: widget.siteId))).valueOrNull ?? false);
     // One source is all its own list could show, so that list gives way to
-    // the sites the source sent people from.
+    // the sites the source sent people from. A goal that comes with a
+    // property of its own gives way to that property the same way.
     final bool oneSource = widget.filters.has(BreakdownDimension.source.v2Dimension);
+    final _Option? drillDown = _goalDrillDowns[widget.filters.valueOf(BreakdownDimension.goal.v2Dimension)];
+    _Option shown(_Option option) {
+      if (oneSource && option.dimension == BreakdownDimension.source) return _referrers;
+      if (drillDown != null && option.dimension == BreakdownDimension.goal) return drillDown;
+      return option;
+    }
+
     return <_Option>[
       for (final _Option option in widget.options)
         if (!(isV1 && option.dimension.v2Only) &&
             (placesSupported ||
                 (option.dimension != BreakdownDimension.region && option.dimension != BreakdownDimension.city)))
-          oneSource && option.dimension == BreakdownDimension.source ? _referrers : option,
+          shown(option),
     ];
   }
 
@@ -1056,16 +1104,13 @@ class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
     );
     void select(BreakdownDimension dimension) => setState(() => _dimension = dimension);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        if (options.length > _maxSegments)
-          _ReportMenu(options: options, selected: selected, onSelected: select)
-        else if (options.length > 1)
-          // Four segments at a large font don't fit a narrow phone. Scrolling
-          // only kicks in when the button really is wider than the screen, so
-          // the tab flick above keeps working over the row otherwise.
-          SingleChildScrollView(
+    final Widget? switcher = options.length > _maxSegments
+        ? _ReportMenu(options: options, selected: selected, onSelected: select)
+        : options.length > 1
+        // Four segments at a large font don't fit a narrow phone. Scrolling
+        // only kicks in when the button really is wider than the screen, so
+        // the tab flick above keeps working over the row otherwise.
+        ? SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: SegmentedButton<BreakdownDimension>(
               segments: <ButtonSegment<BreakdownDimension>>[
@@ -1075,8 +1120,31 @@ class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
               selected: <BreakdownDimension>{selected.dimension},
               onSelectionChanged: (Set<BreakdownDimension> picked) => select(picked.first),
             ),
-          ),
-        if (options.length > 1) const SizedBox(height: 12),
+          )
+        : null;
+    final Widget? action = widget.action;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (action != null)
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  // A lone report has nothing to switch to, and is named
+                  // instead.
+                  child: switcher ?? Text(selected.title, style: Theme.of(context).textTheme.titleSmall),
+                ),
+              ),
+              const SizedBox(width: 8),
+              action,
+            ],
+          )
+        else if (switcher != null)
+          switcher,
+        if (action != null || switcher != null) const SizedBox(height: 12),
         _BreakdownList(
           serverId: widget.serverId,
           siteId: widget.siteId,
@@ -1086,6 +1154,199 @@ class _SwitchedBreakdownTabState extends ConsumerState<_SwitchedBreakdownTab> {
           onFilter: widget.onFilter,
           dimension: selected.dimension,
           title: selected.title,
+        ),
+      ],
+    );
+  }
+}
+
+/// The site's custom properties, one report each. Plausible won't list their
+/// names for an API key, so they are typed in here and kept with the site.
+class _PropertiesTab extends ConsumerWidget {
+  const _PropertiesTab({
+    required this.serverId,
+    required this.siteId,
+    required this.siteTitle,
+    required this.range,
+    required this.filters,
+    required this.onFilter,
+  });
+
+  final String serverId;
+  final String siteId;
+  final String siteTitle;
+  final DateRangeSel range;
+  final StatsFilters filters;
+  final ValueChanged<List<StatsFilter>> onFilter;
+
+  Future<void> _edit(BuildContext context, WidgetRef ref, List<String> names) async {
+    // Taken before the dialog opens: the tab can be gone by the time it
+    // closes, an error on the dashboard taking its place, and its ref with it.
+    final ProviderContainer container = ProviderScope.containerOf(context, listen: false);
+    final List<String>? edited = await showDialog<List<String>>(
+      context: context,
+      builder: (BuildContext context) => _PropertiesDialog(names: names),
+    );
+    if (edited == null) return;
+    // Looked up again: the site may have gone while the dialog was open.
+    for (final Site site in container.read(configProvider).sites) {
+      if (site.id == siteId) {
+        await container.read(configProvider.notifier).updateSite(site.copyWith(properties: edited));
+        return;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final List<String> names = ref.watch(
+      configProvider.select((ConfigState config) {
+        for (final Site site in config.sites) {
+          if (site.id == siteId) return site.properties;
+        }
+        return const <String>[];
+      }),
+    );
+    if (names.isEmpty) {
+      final ThemeData theme = Theme.of(context);
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Center(
+          child: Column(
+            children: <Widget>[
+              Text(
+                'Plausible doesn\'t tell apps which custom properties a site has. Add the names your '
+                'site sends with its events, like author or plan.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                onPressed: () => unawaited(_edit(context, ref, names)),
+                icon: const Icon(Icons.add),
+                label: const Text('Add property'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return _SwitchedBreakdownTab(
+      serverId: serverId,
+      siteId: siteId,
+      siteTitle: siteTitle,
+      range: range,
+      filters: filters,
+      onFilter: onFilter,
+      options: <_Option>[
+        for (final String name in names) (dimension: BreakdownDimension.property(name), short: name, title: name),
+      ],
+      action: IconButton(
+        tooltip: 'Edit properties',
+        onPressed: () => unawaited(_edit(context, ref, names)),
+        icon: const Icon(Icons.edit_outlined),
+      ),
+    );
+  }
+}
+
+/// Adds and removes property names. Hands back the new list on Save.
+class _PropertiesDialog extends StatefulWidget {
+  const _PropertiesDialog({required this.names});
+
+  final List<String> names;
+
+  @override
+  State<_PropertiesDialog> createState() => _PropertiesDialogState();
+}
+
+class _PropertiesDialogState extends State<_PropertiesDialog> {
+  late final List<String> _names = <String>[...widget.names];
+  final TextEditingController _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Takes what is in the field, several names at once when commas part
+  /// them. False when none of it can go on the list.
+  bool _add() {
+    final List<String> typed = <String>{
+      for (final String part in _controller.text.split(','))
+        if (part.trim().isNotEmpty) part.trim(),
+    }.toList();
+    if (typed.isEmpty) return true;
+    final List<String> fresh = <String>[
+      for (final String name in typed)
+        if (!_names.contains(name)) name,
+    ];
+    if (fresh.isEmpty) {
+      setState(() => _error = typed.length == 1 ? 'Already on the list' : 'All already on the list');
+      return false;
+    }
+    // Any already there are simply skipped.
+    setState(() {
+      _names.addAll(fresh);
+      _error = null;
+      _controller.clear();
+    });
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Custom properties'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            for (final String name in _names)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(name),
+                trailing: IconButton(
+                  tooltip: 'Remove $name',
+                  onPressed: () => setState(() => _names.remove(name)),
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+            TextField(
+              controller: _controller,
+              autofocus: _names.isEmpty,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                labelText: 'Property name',
+                hintText: 'author, plan',
+                helperText: 'As your site sends it, case and all. Separate several with commas.',
+                helperMaxLines: 2,
+                errorText: _error,
+                suffixIcon: IconButton(tooltip: 'Add', onPressed: _add, icon: const Icon(Icons.add)),
+              ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+              onSubmitted: (_) => _add(),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          // A name still in the field counts: leaving it out because Add
+          // wasn't tapped first would lose it without a word.
+          onPressed: () {
+            if (_add()) Navigator.pop(context, List<String>.unmodifiable(_names));
+          },
+          child: const Text('Save'),
         ),
       ],
     );

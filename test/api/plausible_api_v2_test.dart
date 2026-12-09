@@ -141,6 +141,32 @@ void main() {
       expect(rows[0].visitors, 532);
     });
 
+    test('a custom property is asked for by its name and keeps its "(none)" row', () async {
+      http.Request? captured;
+      final MockClient client = MockClient((http.Request request) async {
+        captured = request;
+        return http.Response(
+          '{"results": [{"dimensions": ["(none)"], "metrics": [90]}, {"dimensions": ["Jane"], "metrics": [12]}]}',
+          200,
+        );
+      });
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+
+      final List<BreakdownRow> rows = (await api.breakdown(
+        'example.com',
+        const DateRangeSel.d30(),
+        const BreakdownDimension.property('author'),
+      )).rows;
+
+      final Map<String, dynamic> body = jsonDecode(captured!.body) as Map<String, dynamic>;
+      expect(body['dimensions'], <String>['event:props:author']);
+      expect(body['order_by'], <List<String>>[
+        <String>['visitors', 'desc'],
+        <String>['event:props:author', 'asc'],
+      ]);
+      expect(rows.map((BreakdownRow row) => row.name), <String>['(none)', 'Jane']);
+    });
+
     test('breakdown by UTM medium drops the row for untagged visits', () async {
       const String body =
           '{"results": [{"dimensions": ["(not set)"], "metrics": [900]}, {"dimensions": ["email"], "metrics": [40]}]}';

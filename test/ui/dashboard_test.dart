@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import 'package:drausible/src/api/api_exception.dart';
 import 'package:drausible/src/models/date_range.dart';
 import 'package:drausible/src/models/server.dart';
+import 'package:drausible/src/models/site.dart';
 import 'package:drausible/src/models/stats.dart';
 import 'package:drausible/src/providers/config_providers.dart';
 import 'package:drausible/src/providers/stats_providers.dart';
@@ -38,6 +39,35 @@ class _StoredConfig extends ConfigNotifier {
       ),
     ],
   );
+}
+
+/// A stored config with the site in it, whose property names can be edited.
+class _SiteConfig extends ConfigNotifier {
+  _SiteConfig({this.properties = const <String>[], this.apiVersion});
+
+  final List<String> properties;
+
+  /// The server it is on, if it is stored too.
+  final ApiVersion? apiVersion;
+
+  @override
+  ConfigState build() => ConfigState(
+    servers: <Server>[
+      if (apiVersion case final ApiVersion version)
+        Server(
+          id: _serverId,
+          name: 'My server',
+          baseUrl: Uri.parse('https://plausible.example.org'),
+          apiVersion: version,
+        ),
+    ],
+    sites: <Site>[Site(id: _siteId, serverId: _serverId, domain: 'example.com', properties: properties)],
+  );
+
+  @override
+  Future<void> updateSite(Site site) async {
+    state = ConfigState(servers: state.servers, sites: <Site>[site]);
+  }
 }
 
 OverviewData _fakeOverview({int visitors = 1423, int visits = 987, int pageviews = 3200}) {
@@ -1218,11 +1248,11 @@ void main() {
       expect(find.text('This server can\'t filter on "/a==b"'), findsOneWidget);
     });
 
-    testWidgets('a visit duration the server would not count has no card', (WidgetTester tester) async {
+    testWidgets('a visit duration or bounce rate the server would not count has no card', (WidgetTester tester) async {
       await _pump(tester, <Override>[
         overviewProvider(args30).overrideWith(
           (Ref ref) async => OverviewData(
-            aggregate: AggregateStats(visitors: 62, pageviews: 0, bounceRate: 0, visitDurationSeconds: null),
+            aggregate: AggregateStats(visitors: 62, pageviews: 0, bounceRate: null, visitDurationSeconds: null),
             timeseries: <TimeseriesPoint>[TimeseriesPoint(time: DateTime(2026, 7, 1), visitors: 62)],
           ),
         ),
@@ -1234,6 +1264,7 @@ void main() {
 
       expect(find.text('Visitors'), findsOneWidget);
       expect(find.text('Visit duration'), findsNothing);
+      expect(find.text('Bounce rate'), findsNothing);
     });
 
     testWidgets('a v2 server takes any value', (WidgetTester tester) async {
@@ -1297,6 +1328,289 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('🇫🇷 France'), findsOneWidget);
+    });
+  });
+
+  group('properties', () {
+    List<Override> withPages(List<Override> overrides) => <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+      ...overrides,
+    ];
+
+    Future<void> openTab(WidgetTester tester) async {
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Properties'));
+      await tester.tap(find.text('Properties'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a name typed in on an empty tab becomes its report', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        withPages(<Override>[
+          configProvider.overrideWith(_SiteConfig.new),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('author')),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Jane', 40), ('(none)', 12)])),
+        ]),
+      );
+      await openTab(tester);
+
+      await tester.tap(find.text('Add property'));
+      await tester.pumpAndSettle();
+      // Saved straight from the field, without a tap on its own add button.
+      await tester.enterText(find.byType(TextField), '  author ');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add property'), findsNothing);
+      expect(find.text('author'), findsOneWidget);
+      expect(find.text('Jane'), findsOneWidget);
+      expect(find.text('(none)'), findsOneWidget);
+    });
+
+    testWidgets('several names make a switch, and a row filters on its value', (WidgetTester tester) async {
+      final StatsFilters jane = StatsFilters.none.adding(<StatsFilter>[
+        const StatsFilter('event:props:author', 'Jane'),
+      ]);
+      await _pump(
+        tester,
+        withPages(<Override>[
+          configProvider.overrideWith(() => _SiteConfig(properties: <String>['author', 'plan'])),
+          overviewProvider((
+            serverId: _serverId,
+            siteId: _siteId,
+            range: args30.range,
+            filters: jane,
+          )).overrideWith((Ref ref) async => _fakeOverview()),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('author')),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Jane', 40)])),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('author'), jane),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Jane', 40)])),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('plan')),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Pro', 7)])),
+        ]),
+      );
+      await openTab(tester);
+
+      expect(find.text('Jane'), findsOneWidget);
+      await tester.tap(find.text('plan'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pro'), findsOneWidget);
+
+      await tester.tap(find.text('author'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Jane'));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(InputChip, 'author is Jane'), findsOneWidget);
+    });
+
+    testWidgets('a v1 server, which keeps only the first, is not sent a second property filter', (
+      WidgetTester tester,
+    ) async {
+      final StatsFilters jane = StatsFilters.none.adding(<StatsFilter>[
+        const StatsFilter('event:props:author', 'Jane'),
+      ]);
+      await _pump(
+        tester,
+        withPages(<Override>[
+          configProvider.overrideWith(
+            () => _SiteConfig(properties: <String>['author', 'plan'], apiVersion: ApiVersion.v1),
+          ),
+          overviewProvider((
+            serverId: _serverId,
+            siteId: _siteId,
+            range: args30.range,
+            filters: jane,
+          )).overrideWith((Ref ref) async => _fakeOverview()),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('author')),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Jane', 40), ('Ann', 3)])),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('author'), jane),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Jane', 40)])),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('plan'), jane),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Pro', 7)])),
+        ]),
+      );
+      await openTab(tester);
+      await tester.tap(find.text('Jane'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('plan'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pro'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('This server can filter on one property at a time'), findsOneWidget);
+      expect(find.byType(InputChip), findsOneWidget);
+      expect(find.widgetWithText(InputChip, 'author is Jane'), findsOneWidget);
+    });
+
+    testWidgets('the edit dialog removes a name and turns down one already there', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        withPages(<Override>[
+          configProvider.overrideWith(() => _SiteConfig(properties: <String>['author', 'plan'])),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('author')),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Jane', 40)])),
+          breakdownProvider(
+            breakdownArgs(const BreakdownDimension.property('plan')),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Pro', 7)])),
+        ]),
+      );
+      await openTab(tester);
+
+      await tester.tap(find.byTooltip('Edit properties'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'plan');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Already on the list'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), '');
+      await tester.tap(find.byTooltip('Remove author'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      // One report left, named rather than switched to, and the one it was
+      // on gone with its name.
+      expect(find.byType(SegmentedButton<BreakdownDimension>), findsNothing);
+      expect(find.text('plan'), findsOneWidget);
+      expect(find.text('Pro'), findsOneWidget);
+      expect(find.text('Jane'), findsNothing);
+    });
+
+    testWidgets('several names go in at once, parted by commas', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        withPages(<Override>[
+          configProvider.overrideWith(() => _SiteConfig(properties: <String>['plan'])),
+          for (final String name in <String>['plan', 'author', 'kind'])
+            breakdownProvider(
+              breakdownArgs(BreakdownDimension.property(name)),
+            ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[])),
+        ]),
+      );
+      await openTab(tester);
+
+      await tester.tap(find.byTooltip('Edit properties'));
+      await tester.pumpAndSettle();
+      // Spaces, an empty part, a repeat, and one already on the list.
+      await tester.enterText(find.byType(TextField), ' author,,kind , plan, author');
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListTile)), findsNWidgets(3));
+      for (final String name in <String>['plan', 'author', 'kind']) {
+        expect(find.byTooltip('Remove $name'), findsOneWidget);
+      }
+
+      await tester.enterText(find.byType(TextField), 'plan, kind');
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+      expect(find.text('All already on the list'), findsOneWidget);
+    });
+
+    testWidgets('Cancel leaves the names as they were', (WidgetTester tester) async {
+      await _pump(tester, withPages(<Override>[configProvider.overrideWith(_SiteConfig.new)]));
+      await openTab(tester);
+
+      await tester.tap(find.text('Add property'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'author');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add property'), findsOneWidget);
+    });
+  });
+
+  group('goal drill-down', () {
+    for (final (String goal, String property, String value) in <(String, String, String)>[
+      ('Outbound Link: Click', 'url', 'https://github.com/x'),
+      ('File Download', 'url', 'https://example.com/a.pdf'),
+      ('404', 'path', '/old-page'),
+    ]) {
+      testWidgets('a filter on "$goal" turns the Goals tab into its $property list', (WidgetTester tester) async {
+        final StatsFilters onGoal = StatsFilters.none.adding(<StatsFilter>[StatsFilter('event:goal', goal)]);
+        await _pump(tester, <Override>[
+          overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+          overviewProvider((
+            serverId: _serverId,
+            siteId: _siteId,
+            range: args30.range,
+            filters: onGoal,
+          )).overrideWith((Ref ref) async => _fakeOverview()),
+          breakdownProvider(
+            breakdownArgs(BreakdownDimension.page),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+          breakdownProvider(
+            breakdownArgs(BreakdownDimension.goal),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[(goal, 30), ('Signup', 9)])),
+          breakdownProvider(
+            breakdownArgs(BreakdownDimension.property(property), onGoal),
+          ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[(value, 30)])),
+        ]);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Goals'));
+        await tester.tap(find.text('Goals'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text(goal));
+        await tester.pumpAndSettle();
+
+        expect(find.widgetWithText(InputChip, 'Goal is $goal'), findsOneWidget);
+        expect(find.text(value), findsOneWidget);
+        expect(find.text('Uniques'), findsNothing);
+
+        await tester.tap(find.byTooltip('Remove filter'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Signup'), findsOneWidget);
+        expect(find.text('Uniques'), findsOneWidget);
+      });
+    }
+
+    testWidgets('any other goal keeps the goal list', (WidgetTester tester) async {
+      final StatsFilters signup = StatsFilters.none.adding(<StatsFilter>[const StatsFilter('event:goal', 'Signup')]);
+      await _pump(tester, <Override>[
+        overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+        overviewProvider((
+          serverId: _serverId,
+          siteId: _siteId,
+          range: args30.range,
+          filters: signup,
+        )).overrideWith((Ref ref) async => _fakeOverview()),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.page),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.goal),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Signup', 9)])),
+        breakdownProvider(
+          breakdownArgs(BreakdownDimension.goal, signup),
+        ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('Signup', 9)])),
+      ]);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Goals'));
+      await tester.tap(find.text('Goals'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Signup'));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(InputChip, 'Goal is Signup'), findsOneWidget);
+      expect(find.text('Uniques'), findsOneWidget);
     });
   });
 }

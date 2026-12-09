@@ -106,6 +106,31 @@ void main() {
       );
     });
 
+    test('the last 24 hours go out as exact times, without whole imported days', () async {
+      final List<Map<String, dynamic>> bodies = <Map<String, dynamic>>[];
+      final MockClient client = MockClient((http.Request request) async {
+        bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        final Map<String, dynamic> body = bodies.last;
+        if (body.containsKey('dimensions') && (body['dimensions'] as List<dynamic>).contains('time:hour')) {
+          return http.Response(await _fixture('v2_timeseries.json'), 200);
+        }
+        if (body.containsKey('dimensions')) return http.Response('{"results": [], "meta": {}}', 200);
+        return http.Response(await _fixture('v2_aggregate.json'), 200);
+      });
+      final PlausibleApiV2 api = PlausibleApiV2(client, Uri.parse('https://plausible.example.org'), 'secret-key');
+      final DateRangeSel range = DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 10, 30));
+
+      await api.aggregate('example.com', range);
+      await api.timeseries('example.com', range);
+      await api.breakdown('example.com', range, BreakdownDimension.page);
+
+      for (final Map<String, dynamic> body in bodies) {
+        expect(body['date_range'], <String>['2026-12-08T11:00:00Z', '2026-12-09T10:59:59Z']);
+        expect((body['include'] as Map<String, dynamic>)['imports'], isFalse);
+      }
+      expect(bodies, hasLength(3));
+    });
+
     test('breakdown by country requests the limit and dimension', () async {
       http.Request? captured;
       final MockClient client = MockClient((http.Request request) async {

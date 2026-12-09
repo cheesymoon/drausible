@@ -3,7 +3,7 @@
 
 import 'package:intl/intl.dart';
 
-enum _Preset { day, d7, d30, month, mo6, mo12, custom }
+enum _Preset { day, last24h, d7, d30, month, mo6, mo12, custom }
 
 class DateRangeSel {
   const DateRangeSel.day() : this._(_Preset.day);
@@ -12,6 +12,15 @@ class DateRangeSel {
   const DateRangeSel.month() : this._(_Preset.month);
   const DateRangeSel.mo6() : this._(_Preset.mo6);
   const DateRangeSel.mo12() : this._(_Preset.mo12);
+
+  /// The 24 whole hours up to the end of the one [now] is in, in UTC. Whole
+  /// hours keep it the same range, and the same cache entry, for an hour at a
+  /// time. A v1 server can't be asked for it and gets today instead.
+  factory DateRangeSel.last24h(DateTime now) {
+    final DateTime utc = now.toUtc();
+    final DateTime end = DateTime.utc(utc.year, utc.month, utc.day, utc.hour + 1);
+    return DateRangeSel._(_Preset.last24h, from: end.subtract(const Duration(hours: 24)), to: end);
+  }
 
   /// [from]/[to] are inclusive calendar dates (time-of-day is ignored).
   const DateRangeSel.custom(DateTime from, DateTime to) : this._(_Preset.custom, from: from, to: to);
@@ -31,13 +40,27 @@ class DateRangeSel {
     _Preset.month => 'month',
     _Preset.mo6 => '6mo',
     _Preset.mo12 => '12mo',
-    _Preset.custom => null,
+    _Preset.last24h || _Preset.custom => null,
   };
 
-  /// Preset for a stored shorthand, or null for unknown input. Used to
+  /// What the range is saved as, to be picked again on the next start: the
+  /// shorthand, or "24h" for the last 24 hours. Null for a custom range, which
+  /// would be stale by then.
+  String? get savedAs => _preset == _Preset.last24h ? '24h' : v2Shorthand;
+
+  bool get isCustom => _preset == _Preset.custom;
+
+  bool get isLast24h => _preset == _Preset.last24h;
+
+  /// Whether the two are the same choice, though the last 24 hours of one may
+  /// have been taken an hour before the other's.
+  bool isSameChoiceAs(DateRangeSel other) => _preset == other._preset && (!isCustom || this == other);
+
+  /// Preset for a stored [savedAs], or null for unknown input. Used to
   /// restore the last picked range across app starts.
   static DateRangeSel? fromShorthand(String? shorthand) => switch (shorthand) {
     'day' => const DateRangeSel.day(),
+    '24h' => DateRangeSel.last24h(DateTime.now()),
     '7d' => const DateRangeSel.d7(),
     '30d' => const DateRangeSel.d30(),
     'month' => const DateRangeSel.month(),
@@ -47,29 +70,34 @@ class DateRangeSel {
   };
 
   /// Value to send as the v2 query body's "date_range": the shorthand string,
-  /// or a ["YYYY-MM-DD", "YYYY-MM-DD"] pair for a custom range.
+  /// a ["YYYY-MM-DD", "YYYY-MM-DD"] pair for a custom range, or a pair of
+  /// timestamps for the last 24 hours, the end one second short of the hour.
   Object get v2DateRange {
     final String? shorthand = v2Shorthand;
     if (shorthand != null) return shorthand;
+    if (_preset == _Preset.last24h) {
+      return <String>[_isoTime(from!), _isoTime(to!.subtract(const Duration(seconds: 1)))];
+    }
     return <String>[_isoDate(from!), _isoDate(to!)];
   }
 
   /// Value to send as the v1 "period" query parameter. v1 takes the same
   /// strings as [v2Shorthand], plus a 'custom' keyword that v2 has no
   /// equivalent for. v2 sends the date pair as the range itself.
-  String get v1Period => v2Shorthand ?? 'custom';
+  String get v1Period => _preset == _Preset.last24h ? 'day' : v2Shorthand ?? 'custom';
 
   /// Value to send as the v1 "date" query parameter: an inclusive
   /// "YYYY-MM-DD,YYYY-MM-DD" pair for a custom range, null for presets (whose
   /// window is already implied by [v1Period]).
   String? get v1Date => _preset == _Preset.custom ? '${_isoDate(from!)},${_isoDate(to!)}' : null;
 
-  /// Query dimension for a timeseries: hourly buckets for "day", daily
+  /// Query dimension for a timeseries: hourly buckets for a day, daily
   /// buckets otherwise.
-  String get timeDimension => _preset == _Preset.day ? 'time:hour' : 'time';
+  String get timeDimension => _preset == _Preset.day || _preset == _Preset.last24h ? 'time:hour' : 'time';
 
   String label() => switch (_preset) {
     _Preset.day => 'Today',
+    _Preset.last24h => 'Last 24 hours',
     _Preset.d7 => '7 days',
     _Preset.d30 => '30 days',
     _Preset.month => 'Month',
@@ -133,6 +161,8 @@ class DateRangeSel {
   static final RegExp _looseLabel = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$');
 
   static String _isoDate(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
+
+  static String _isoTime(DateTime time) => '${DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(time.toUtc())}Z';
 
   static String _shortDate(DateTime date) => DateFormat('d MMM').format(date);
 

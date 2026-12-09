@@ -261,9 +261,9 @@ final FutureProviderFamily<bool, ({String serverId, String siteId})> placesSuppo
       }
     });
 
-/// Today's visitor count and hourly points for a site row's sparkline
-/// preview. Same "day" range as the dashboard's Today chip, so it rides the
-/// same 60s repo cache when a user opens that site next.
+/// Visitors over the last 24 hours and hourly points for a site row's
+/// sparkline preview. A rolling day rather than today, which would go flat
+/// every night at midnight.
 final AutoDisposeFutureProviderFamily<
   ({int visitors, List<TimeseriesPoint> points}),
   ({String serverId, String siteId})
@@ -275,9 +275,10 @@ sitePreviewProvider = FutureProvider.autoDispose
       final Site site = _siteById(config, args.siteId);
       final StatsRepository repository = ref.watch(statsRepositoryProvider);
 
+      final DateRangeSel range = DateRangeSel.last24h(DateTime.now());
       final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
-        repository.aggregate(server, site, const DateRangeSel.day()),
-        repository.timeseries(server, site, const DateRangeSel.day()),
+        repository.aggregate(server, site, range),
+        repository.timeseries(server, site, range),
       ]);
 
       return (visitors: (results[0] as AggregateStats).visitors, points: results[1] as List<TimeseriesPoint>);

@@ -125,7 +125,7 @@ class SiteListScreen extends ConsumerWidget {
   }
 }
 
-/// Sparkline + today's visitor count. Reserves its loading-state width so
+/// Sparkline + visitor count for the last 24 hours. Reserves its loading-state width so
 /// the title doesn't jump once data arrives; collapses to nothing on error
 /// so the row stays clean and tappable.
 class _SitePreview extends ConsumerWidget {

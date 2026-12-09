@@ -36,7 +36,7 @@ class PlausibleApiV2 implements PlausibleApi {
       'bounce_rate',
       'visit_duration',
     ];
-    final _QueryResponse response = await _query(<String, dynamic>{
+    final _QueryResponse response = await _query(range, <String, dynamic>{
       'site_id': siteId,
       'metrics': names,
       'date_range': range.v2DateRange,
@@ -80,7 +80,7 @@ class PlausibleApiV2 implements PlausibleApi {
     DateRangeSel range, {
     StatsFilters filters = StatsFilters.none,
   }) async {
-    final _QueryResponse response = await _query(<String, dynamic>{
+    final _QueryResponse response = await _query(range, <String, dynamic>{
       'site_id': siteId,
       'metrics': const <String>['visitors'],
       'date_range': range.v2DateRange,
@@ -122,7 +122,7 @@ class PlausibleApiV2 implements PlausibleApi {
     final List<String> dimensions = <String>[if (parent != null) parent, dimension.v2Dimension];
     final _QueryResponse response;
     try {
-      response = await _query(<String, dynamic>{
+      response = await _query(range, <String, dynamic>{
         'site_id': siteId,
         'metrics': <String>[
           'visitors',
@@ -201,11 +201,12 @@ class PlausibleApiV2 implements PlausibleApi {
 
   // Imported data (from Google Analytics or a CSV) only counts when a query
   // asks for it, so every query does. Otherwise the numbers start at the day
-  // the site moved to Plausible.
-  Future<_QueryResponse> _query(Map<String, dynamic> body) async {
+  // the site moved to Plausible. Except the last 24 hours: imports are whole
+  // days, and the two the window touches would count in full.
+  Future<_QueryResponse> _query(DateRangeSel range, Map<String, dynamic> body) async {
     final http.Response response = await _send(<String, dynamic>{
       ...body,
-      'include': <String, dynamic>{...?body['include'] as Map<String, dynamic>?, 'imports': true},
+      'include': <String, dynamic>{...?body['include'] as Map<String, dynamic>?, 'imports': !range.isLast24h},
     });
     return _QueryResponse(response.statusCode, _decodeBody(response));
   }

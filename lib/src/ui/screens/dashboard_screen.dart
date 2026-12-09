@@ -18,6 +18,7 @@ import '../../providers/stats_providers.dart';
 import '../../util/format.dart';
 import '../widgets/breakdown_rows.dart';
 import '../widgets/certificate_dialog.dart';
+import '../widgets/edge_fade.dart';
 import '../widgets/error_view.dart';
 import '../widgets/filter_bar.dart';
 import 'breakdown_screen.dart';
@@ -839,10 +840,14 @@ class _BreakdownTabs extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          TabBar(
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            tabs: <Widget>[for (final String label in _labels) Tab(text: label)],
+          // Six tabs don't fit a phone, and the ones off screen would
+          // otherwise give no sign of being there.
+          EdgeFade(
+            child: TabBar(
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: <Widget>[for (final String label in _labels) Tab(text: label)],
+            ),
           ),
           const SizedBox(height: 12),
           Builder(

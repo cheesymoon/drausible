@@ -16,6 +16,7 @@ import 'package:drausible/src/providers/stats_providers.dart';
 import 'package:drausible/src/repositories/config_repository.dart';
 import 'package:drausible/src/ui/screens/dashboard_screen.dart';
 import 'package:drausible/src/ui/screens/server_edit_screen.dart';
+import 'package:drausible/src/ui/widgets/edge_fade.dart';
 
 const String _serverId = 'srv1';
 const String _siteId = 'site1';
@@ -298,6 +299,43 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('🇩🇪 Germany'), findsOneWidget);
+  });
+
+  testWidgets('the tab bar fades out at the end that has tabs out of sight', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+    ]);
+    await tester.pumpAndSettle();
+    final EdgeFadeState fade = tester.state<EdgeFadeState>(find.byType(EdgeFade));
+
+    expect(fade.fadesStart, isFalse);
+    expect(fade.fadesEnd, isTrue);
+
+    await tester.ensureVisible(find.byType(TabBar));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(TabBar), const Offset(-2000, 0));
+    await tester.pumpAndSettle();
+
+    expect(fade.fadesStart, isTrue);
+    expect(fade.fadesEnd, isFalse);
+  });
+
+  testWidgets('a tab bar that fits has no fade', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+      breakdownProvider(
+        breakdownArgs(BreakdownDimension.page),
+      ).overrideWith((Ref ref) async => fakeRows(<(String, int)>[('/blog', 812)])),
+    ]);
+    tester.view.physicalSize = const Size(1200, 890);
+    await tester.pumpAndSettle();
+    final EdgeFadeState fade = tester.state<EdgeFadeState>(find.byType(EdgeFade));
+
+    expect(fade.fadesStart, isFalse);
+    expect(fade.fadesEnd, isFalse);
   });
 
   testWidgets('flicking the breakdown area moves to the next tab and back', (WidgetTester tester) async {

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:drausible/src/api/api_exception.dart';
 import 'package:drausible/src/models/date_range.dart';
@@ -172,11 +173,65 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(NumberFormat.compact().format(1423)), findsOneWidget);
 
+    // The chips run off the side of a phone.
+    await tester.ensureVisible(find.text('7 days'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('7 days'));
     await tester.pumpAndSettle();
 
     expect(find.text(NumberFormat.compact().format(555)), findsOneWidget);
     expect(find.text(NumberFormat.compact().format(1423)), findsNothing);
+  });
+
+  testWidgets('the Last 24 hours chip asks for the hours up to now', (WidgetTester tester) async {
+    final DateRangeSel last24h = DateRangeSel.last24h(DateTime.now());
+    await _pump(tester, <Override>[
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview(visitors: 1423)),
+      overviewProvider((
+        serverId: _serverId,
+        siteId: _siteId,
+        range: last24h,
+        filters: StatsFilters.none,
+      )).overrideWith((Ref ref) async => _fakeOverview(visitors: 77)),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Last 24 hours'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('77'), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Last 24 hours')).selected, isTrue);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Custom…')).selected, isFalse);
+  });
+
+  testWidgets('a v1 server, which only takes whole days, has no Last 24 hours chip', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v1)),
+      overviewProvider(args30).overrideWith((Ref ref) async => _fakeOverview()),
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(ChoiceChip, 'Today'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'Last 24 hours'), findsNothing);
+  });
+
+  testWidgets('a saved Last 24 hours opens a v1 server on Today', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{'last_range': '24h'});
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await _pump(tester, <Override>[
+      sharedPreferencesProvider.overrideWith((Ref ref) => prefs),
+      configProvider.overrideWith(() => _StoredConfig(apiVersion: ApiVersion.v1)),
+      overviewProvider((
+        serverId: _serverId,
+        siteId: _siteId,
+        range: const DateRangeSel.day(),
+        filters: StatsFilters.none,
+      )).overrideWith((Ref ref) async => _fakeOverview(visitors: 42)),
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.text('42'), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Today')).selected, isTrue);
   });
 
   testWidgets('shows the ApiException message and a retry button on error', (WidgetTester tester) async {

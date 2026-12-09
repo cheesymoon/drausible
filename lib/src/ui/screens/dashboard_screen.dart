@@ -103,10 +103,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     // Prefs are already loaded by the time any dashboard opens.
     final SharedPreferences? prefs = ref.read(sharedPreferencesProvider).valueOrNull;
     final DateRangeSel? saved = DateRangeSel.fromShorthand(prefs?.getString(_lastRangeKey));
+    // A saved last 24 hours on a v1 server turns into today in build.
     if (saved != null) _range = saved;
   }
 
   void _selectRange(DateRangeSel range) {
+    // The chip may have been built in an hour that has gone by since.
+    if (range.isLast24h) range = DateRangeSel.last24h(DateTime.now());
     setState(() {
       // The period already picked changes nothing, and numbers held over a
       // change of filters stay.
@@ -116,7 +119,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     // Presets persist; a fixed custom date pair would be stale next visit.
     // Await the prefs future - right after startup valueOrNull can still be
     // null and the write would silently vanish.
-    final String? shorthand = range.v2Shorthand;
+    final String? shorthand = range.savedAs;
     if (shorthand != null) {
       unawaited(
         ref
@@ -125,6 +128,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       );
     }
   }
+
+  bool _isV1() => _serverOrNull()?.apiVersion == ApiVersion.v1;
 
   Server? _serverOrNull() {
     for (final Server server in ref.read(configProvider).servers) {
@@ -166,6 +171,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // A server first asked with the last 24 hours on can turn out to be v1,
+    // which answers with today instead. Today is what it shows from then on,
+    // under its own name.
+    if (_range.isLast24h && _isV1()) _range = const DateRangeSel.day();
     AsyncValue<OverviewData> overview = ref.watch(overviewProvider(_args));
     final OverviewData? shown = _shown;
     // Numbers held over from the filters before, until the new ones are in.
@@ -200,6 +209,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         // The cache is keyed by domain, not by our site record id.
         final String domain = ref.read(configProvider).sites.firstWhere((Site s) => s.id == widget.siteId).domain;
         ref.read(statsRepositoryProvider).evictSite(widget.serverId, domain);
+        // The last 24 hours move on to the hour it is now. Numbers already on
+        // screen stay until the new ones are in.
+        if (_range.isLast24h) {
+          final DateRangeSel moved = DateRangeSel.last24h(DateTime.now());
+          if (moved != _range) setState(() => _range = moved);
+        }
         // Whole family: the visible breakdown tab must refetch too.
         ref.invalidate(breakdownProvider);
         // Only a failed one. An answer stands for as long as the app runs.
@@ -218,7 +233,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            _RangeSelector(selected: _range, onSelected: _selectRange),
+            _RangeSelector(
+              selected: _range,
+              onSelected: _selectRange,
+              offerLast24h: !ref.watch(
+                configProvider.select(
+                  (ConfigState config) => config.servers.any(
+                    (Server server) => server.id == widget.serverId && server.apiVersion == ApiVersion.v1,
+                  ),
+                ),
+              ),
+            ),
             const SizedBox(height: 16),
             overview.when(
               // A refetch keeps the numbers on screen instead of dropping
@@ -258,31 +283,35 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 }
 
 class _RangeSelector extends StatelessWidget {
-  const _RangeSelector({required this.selected, required this.onSelected});
+  const _RangeSelector({required this.selected, required this.onSelected, required this.offerLast24h});
 
   final DateRangeSel selected;
   final ValueChanged<DateRangeSel> onSelected;
 
-  static const List<DateRangeSel> _presets = <DateRangeSel>[
-    DateRangeSel.day(),
-    DateRangeSel.d7(),
-    DateRangeSel.d30(),
-    DateRangeSel.month(),
-    DateRangeSel.mo6(),
-    DateRangeSel.mo12(),
-  ];
+  /// False for a v1 server, which only takes whole days.
+  final bool offerLast24h;
 
   @override
   Widget build(BuildContext context) {
-    final bool isCustom = !_presets.contains(selected);
+    final bool isCustom = selected.isCustom;
+    final List<DateRangeSel> presets = <DateRangeSel>[
+      const DateRangeSel.day(),
+      // Taken afresh on every build, so a tap asks for the hours up to now.
+      if (offerLast24h) DateRangeSel.last24h(DateTime.now()),
+      const DateRangeSel.d7(),
+      const DateRangeSel.d30(),
+      const DateRangeSel.month(),
+      const DateRangeSel.mo6(),
+      const DateRangeSel.mo12(),
+    ];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: <Widget>[
-          for (final DateRangeSel preset in _presets) ...<Widget>[
+          for (final DateRangeSel preset in presets) ...<Widget>[
             ChoiceChip(
               label: Text(preset.label()),
-              selected: !isCustom && preset == selected,
+              selected: preset.isSameChoiceAs(selected),
               onSelected: (_) => onSelected(preset),
             ),
             const SizedBox(width: 8),

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.5.0](https://github.com/cheesymoon/drausible/compare/v1.4.1...v1.5.0) (2026-12-16)
+
+
+* Add more reports to the tabs: channels, entry and exit pages, more UTM fields, regions and cities, browser and OS versions. "Show more" opens the full list.
+* Add Goals and Properties tabs.
+* Filter the whole dashboard by tapping a row.
+* Add a Last 24 hours range, on the dashboard and the site list.
+* Count data imported into Plausible.
+* Accept a server's self-signed certificate after you have reviewed it.
+* Check that a site exists before adding it.
+
 ## [1.4.1](https://github.com/cheesymoon/drausible/compare/v1.4.0...v1.4.1) (2026-08-27)
 
 

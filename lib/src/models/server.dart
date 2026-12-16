@@ -29,6 +29,7 @@ class Server {
     required this.baseUrl,
     this.proxy,
     this.apiVersion = ApiVersion.unknown,
+    this.trustedCert,
   });
 
   final String id;
@@ -37,15 +38,29 @@ class Server {
   final ProxyConfig? proxy;
   final ApiVersion apiVersion;
 
+  /// SHA-256 of a certificate the user chose to trust although the phone
+  /// doesn't (self-signed, private CA), as lowercase hex. Only that exact
+  /// certificate is let through, and only for this server.
+  final String? trustedCert;
+
   /// Pass clearProxy: true to remove an existing proxy (proxy: null alone is
   /// indistinguishable from "leave unchanged").
-  Server copyWith({String? name, Uri? baseUrl, ProxyConfig? proxy, bool clearProxy = false, ApiVersion? apiVersion}) {
+  Server copyWith({
+    String? name,
+    Uri? baseUrl,
+    ProxyConfig? proxy,
+    bool clearProxy = false,
+    ApiVersion? apiVersion,
+    String? trustedCert,
+    bool clearTrustedCert = false,
+  }) {
     return Server(
       id: id,
       name: name ?? this.name,
       baseUrl: baseUrl ?? this.baseUrl,
       proxy: clearProxy ? null : (proxy ?? this.proxy),
       apiVersion: apiVersion ?? this.apiVersion,
+      trustedCert: clearTrustedCert ? null : (trustedCert ?? this.trustedCert),
     );
   }
 
@@ -55,6 +70,7 @@ class Server {
     'baseUrl': baseUrl.toString(),
     'proxy': proxy?.toJson(),
     'apiVersion': apiVersion.name,
+    'trustedCert': trustedCert,
   };
 
   factory Server.fromJson(Map<String, dynamic> json) {
@@ -65,8 +81,14 @@ class Server {
       baseUrl: Uri.parse(json['baseUrl'] as String),
       proxy: proxyJson == null ? null : ProxyConfig.fromJson(proxyJson),
       apiVersion: ApiVersion.values.byName(json['apiVersion'] as String? ?? 'unknown'),
+      trustedCert: _fingerprintOrNull(json['trustedCert']),
     );
   }
+
+  // People edit backup files by hand. Anything but 64 hex digits is read as
+  // no trusted certificate, so a bad value can't break the screen.
+  static String? _fingerprintOrNull(Object? value) =>
+      value is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(value) ? value : null;
 
   @override
   bool operator ==(Object other) =>
@@ -75,8 +97,9 @@ class Server {
       other.name == name &&
       other.baseUrl == baseUrl &&
       other.proxy == proxy &&
-      other.apiVersion == apiVersion;
+      other.apiVersion == apiVersion &&
+      other.trustedCert == trustedCert;
 
   @override
-  int get hashCode => Object.hash(id, name, baseUrl, proxy, apiVersion);
+  int get hashCode => Object.hash(id, name, baseUrl, proxy, apiVersion, trustedCert);
 }

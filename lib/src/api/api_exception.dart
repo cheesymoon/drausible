@@ -22,11 +22,51 @@ class NetworkException extends ApiException {
   String get message => isProxied ? 'Could not reach $host through the proxy' : 'Could not reach $host';
 }
 
+/// The TLS handshake failed on a certificate the phone doesn't trust, and it
+/// isn't the one the user trusted for this server either.
+class UntrustedCertificateException extends ApiException {
+  const UntrustedCertificateException({
+    required this.host,
+    required this.port,
+    required this.fingerprint,
+    required this.subject,
+    required this.issuer,
+    required this.validUntil,
+    required this.replacesTrusted,
+  });
+
+  final String host;
+  final int port;
+
+  /// The host, plus the port unless it's 443, so two servers on one machine
+  /// don't look the same.
+  String get address {
+    // Uri.host drops the brackets around an IPv6 literal.
+    final String shown = host.contains(':') ? '[$host]' : host;
+    return port == 443 ? shown : '$shown:$port';
+  }
+
+  /// SHA-256 of the certificate, lowercase hex, as stored on the server once
+  /// trusted.
+  final String fingerprint;
+  final String subject;
+  final String issuer;
+  final DateTime validUntil;
+
+  /// True when the user had already trusted a different certificate for this
+  /// server.
+  final bool replacesTrusted;
+
+  @override
+  String get message =>
+      replacesTrusted ? 'The certificate of $address has changed' : '$address has an untrusted certificate';
+}
+
 class UnauthorizedException extends ApiException {
   const UnauthorizedException();
 
   @override
-  String get message => 'API key rejected';
+  String get message => 'API key or site rejected';
 }
 
 class RateLimitedException extends ApiException {
@@ -43,6 +83,16 @@ class NotFoundEndpointException extends ApiException {
 
   @override
   String get message => 'API endpoint not found';
+}
+
+/// The server turned a breakdown down, or has nothing to answer it with. Older
+/// servers lack the newer reports, and one without a city database has no
+/// regions or cities.
+class UnsupportedReportException extends ApiException {
+  const UnsupportedReportException();
+
+  @override
+  String get message => 'This server doesn\'t have this report';
 }
 
 /// Any other non-2xx status, or a 2xx response whose body wasn't the JSON

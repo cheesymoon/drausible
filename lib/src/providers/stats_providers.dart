@@ -36,14 +36,17 @@ Site _siteById(ConfigState config, String siteId) =>
 /// One http.Client per server, rebuilt (and the old one closed) whenever that
 /// server's transport changes.
 final ProviderFamily<http.Client, String> httpClientProvider = Provider.family<http.Client, String>((ref, serverId) {
-  // Narrowed to the proxy on purpose, since it is all buildClientFor reads.
-  // Watching the whole Server would close this client when a rename, or a
-  // freshly probed api version, is written, and IOClient.close() aborts the
-  // requests it still has in flight.
-  final ProxyConfig? proxy = ref.watch(
-    configProvider.select((ConfigState config) => _serverById(config, serverId).proxy),
+  // Narrowed to the address, proxy and trusted certificate on purpose, since
+  // they are all buildClientFor reads. Watching the whole Server would close this
+  // client when a rename, or a freshly probed api version, is written, and
+  // IOClient.close() aborts the requests it still has in flight.
+  final (Uri, ProxyConfig?, String?) transport = ref.watch(
+    configProvider.select((ConfigState config) {
+      final Server server = _serverById(config, serverId);
+      return (server.baseUrl, server.proxy, server.trustedCert);
+    }),
   );
-  final http.Client client = buildClientFor(proxy);
+  final http.Client client = buildClientFor(transport.$1, transport.$2, trustedCert: transport.$3);
   ref.onDispose(client.close);
   return client;
 });
@@ -88,7 +91,10 @@ final Provider<StatsRepository> statsRepositoryProvider = Provider<StatsReposito
 
   return StatsRepository(
     getApiKey: ref.read(configProvider.notifier).getApiKey,
-    apiFactory: (Server server, String apiKey) {
+    apiFactory: (Server loaded, String apiKey) {
+      // The load may have started before an edit to the address. The client
+      // is built for the server as stored now, so the request goes there too.
+      final Server server = _serverOrNull(ref.read(configProvider), loaded.id) ?? loaded;
       final http.Client client = ref.read(httpClientProvider(server.id));
       return PlausibleApiWithFallback(
         client,
@@ -117,7 +123,7 @@ final Provider<StatsRepository> statsRepositoryProvider = Provider<StatsReposito
       unawaited(
         ref
             .read(configProvider.notifier)
-            .updateServer(current.copyWith(apiVersion: detected))
+            .setApiVersion(server.id, detected)
             .whenComplete(() => persisting.remove(server.id))
             // A failed write is a no-op, not something to raise: nothing has
             // been shown to the user yet, and the next probe derives the same
@@ -135,28 +141,12 @@ class OverviewData {
   final List<TimeseriesPoint> timeseries;
 }
 
-final AutoDisposeFutureProviderFamily<OverviewData, ({String serverId, String siteId, DateRangeSel range})>
-overviewProvider = FutureProvider.autoDispose
-    .family<OverviewData, ({String serverId, String siteId, DateRangeSel range})>((ref, args) async {
-      final ConfigState config = ref.watch(configProvider);
-      final Server server = _serverById(config, args.serverId);
-      final Site site = _siteById(config, args.siteId);
-      final StatsRepository repository = ref.watch(statsRepositoryProvider);
-
-      final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
-        repository.aggregate(server, site, args.range),
-        repository.timeseries(server, site, args.range),
-      ]);
-
-      return OverviewData(aggregate: results[0] as AggregateStats, timeseries: results[1] as List<TimeseriesPoint>);
-    });
-
 final AutoDisposeFutureProviderFamily<
-  List<BreakdownRow>,
-  ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})
+  OverviewData,
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters})
 >
-breakdownProvider = FutureProvider.autoDispose
-    .family<List<BreakdownRow>, ({String serverId, String siteId, DateRangeSel range, BreakdownDimension dimension})>((
+overviewProvider = FutureProvider.autoDispose
+    .family<OverviewData, ({String serverId, String siteId, DateRangeSel range, StatsFilters filters})>((
       ref,
       args,
     ) async {
@@ -164,12 +154,116 @@ breakdownProvider = FutureProvider.autoDispose
       final Server server = _serverById(config, args.serverId);
       final Site site = _siteById(config, args.siteId);
       final StatsRepository repository = ref.watch(statsRepositoryProvider);
-      return repository.breakdown(server, site, args.range, args.dimension);
+
+      final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
+        repository.aggregate(server, site, args.range, filters: args.filters),
+        repository.timeseries(server, site, args.range, filters: args.filters),
+      ]);
+
+      return OverviewData(aggregate: results[0] as AggregateStats, timeseries: results[1] as List<TimeseriesPoint>);
     });
 
-/// Today's visitor count and hourly points for a site row's sparkline
-/// preview. Same "day" range as the dashboard's Today chip, so it rides the
-/// same 60s repo cache when a user opens that site next.
+/// How many rows a breakdown tab on the dashboard shows.
+const int breakdownTabRows = 15;
+
+/// Page length of the full list behind a tab's "Show more". v1 refuses more
+/// than 1000 rows a page.
+const int breakdownListPageSize = 100;
+
+/// The top rows of one breakdown, for its tab on the dashboard.
+final AutoDisposeFutureProviderFamily<
+  BreakdownResult,
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension})
+>
+breakdownProvider = FutureProvider.autoDispose
+    .family<
+      BreakdownResult,
+      ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension})
+    >((ref, args) async {
+      final ConfigState config = ref.watch(configProvider);
+      final Server server = _serverById(config, args.serverId);
+      final Site site = _siteById(config, args.siteId);
+      final StatsRepository repository = ref.watch(statsRepositoryProvider);
+      final BreakdownResult result = await repository.breakdown(
+        server,
+        site,
+        args.range,
+        args.dimension,
+        // One more than the tab shows, which is how it knows there is a rest
+        // to offer. UTM gets another on top, for the placeholder row that
+        // goes.
+        limit: breakdownTabRows + (args.dimension.isUtm ? 2 : 1),
+        filters: args.filters,
+      );
+      return BreakdownResult(
+        rows: result.rows.take(breakdownTabRows).toList(),
+        // A page the server filled counts too: with a nameless row dropped
+        // from it, the rows left can fit the tab while more wait behind them.
+        hasMore: result.rows.length > breakdownTabRows || result.hasMore,
+        importsSkipped: result.importsSkipped,
+      );
+    });
+
+/// One page of the full list, counted from 1.
+final AutoDisposeFutureProviderFamily<
+  BreakdownResult,
+  ({String serverId, String siteId, DateRangeSel range, StatsFilters filters, BreakdownDimension dimension, int page})
+>
+breakdownListProvider = FutureProvider.autoDispose
+    .family<
+      BreakdownResult,
+      ({
+        String serverId,
+        String siteId,
+        DateRangeSel range,
+        StatsFilters filters,
+        BreakdownDimension dimension,
+        int page,
+      })
+    >((ref, args) async {
+      final ConfigState config = ref.watch(configProvider);
+      final Server server = _serverById(config, args.serverId);
+      final Site site = _siteById(config, args.siteId);
+      final StatsRepository repository = ref.watch(statsRepositoryProvider);
+      return repository.breakdown(
+        server,
+        site,
+        args.range,
+        args.dimension,
+        limit: breakdownListPageSize,
+        page: args.page,
+        filters: args.filters,
+      );
+    });
+
+/// Whether a server can name regions and cities, which takes a city database
+/// that a self-hosted one often lacks. Asked once per site and kept for the
+/// app's lifetime, so the Countries tab can leave the two out instead of
+/// offering lists that are always empty.
+final FutureProviderFamily<bool, ({String serverId, String siteId})> placesSupportedProvider =
+    FutureProvider.family<bool, ({String serverId, String siteId})>((ref, args) async {
+      // read, not watch: the answer doesn't change with a rename or a freshly
+      // stored api version, and asking again would cost a request each time.
+      final ConfigState config = ref.read(configProvider);
+      final Server server = _serverById(config, args.serverId);
+      final Site site = _siteById(config, args.siteId);
+      try {
+        // A handful of rows rather than one: with a database there can still
+        // be a nameless row on top, for visits it couldn't place. Over the
+        // longest range, because the answer hides both reports for every
+        // range, and a slow month shouldn't decide that.
+        await ref
+            .read(statsRepositoryProvider)
+            .breakdown(server, site, const DateRangeSel.mo12(), BreakdownDimension.region, limit: 5);
+        return true;
+      } on UnsupportedReportException {
+        return false;
+      }
+    });
+
+/// Visitors over the last 24 hours and hourly points for a site row's
+/// sparkline preview. A rolling day rather than today, which would go flat
+/// every night at midnight.
 final AutoDisposeFutureProviderFamily<
   ({int visitors, List<TimeseriesPoint> points}),
   ({String serverId, String siteId})
@@ -181,9 +275,10 @@ sitePreviewProvider = FutureProvider.autoDispose
       final Site site = _siteById(config, args.siteId);
       final StatsRepository repository = ref.watch(statsRepositoryProvider);
 
+      final DateRangeSel range = DateRangeSel.last24h(DateTime.now());
       final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
-        repository.aggregate(server, site, const DateRangeSel.day()),
-        repository.timeseries(server, site, const DateRangeSel.day()),
+        repository.aggregate(server, site, range),
+        repository.timeseries(server, site, range),
       ]);
 
       return (visitors: (results[0] as AggregateStats).visitors, points: results[1] as List<TimeseriesPoint>);

@@ -6,7 +6,7 @@
 
 Unofficial Android app for [Plausible Analytics](https://plausible.io) statistics.
 Hook up your own Community Edition server (or use cloud).
-You have to add the sites manually, as this API call is only availble for Enterprise subscription.
+You have to add the sites manually, as Community Edition has no API call to list them.
 
 | Overview | Countries | Dark theme |
 | --- | --- | --- |
@@ -18,7 +18,9 @@ It is mostly replicating the web view:
 
 - visitors, visits, pageviews, views per visit, bounce rate and average visit duration
 - visitors over time as a chart, bucketed hourly when the range is a single day
-- top pages, sources and countries, plus devices with a switch between device type, browser and OS
+- top pages, with a switch to entry and exit pages
+- sources, with a switch to UTM medium, source and campaign
+- countries, plus devices with a switch between device type, browser and OS
 - how many people are on the site right now, refreshed every 30 seconds while the screen is open
 
 ## Setting it up
@@ -30,7 +32,7 @@ It is mostly replicating the web view:
    not always the host name you would type into a browser.
    A 401 on a site that exists usually means the ID is off by something small.
 
-Sites should be manually added. Listing them needs the Sites API, which is an Enterprise feature on plausible.io and is missing from Community Edition entirely.
+Sites should be manually added. Community Edition has no Sites API at all, and the app doesn't read the site list from plausible.io either.
 
 ### Tor (or not)
 

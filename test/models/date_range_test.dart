@@ -57,6 +57,41 @@ void main() {
     });
   });
 
+  group('last 24 hours', () {
+    test('runs over 24 whole UTC hours, up to the end of the one it is in', () {
+      final DateRangeSel range = DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 0, 20));
+
+      expect(range.v2Shorthand, isNull);
+      expect(range.v2DateRange, <String>['2026-12-08T01:00:00Z', '2026-12-09T00:59:59Z']);
+      expect(range.timeDimension, 'time:hour');
+      expect(range.label(), 'Last 24 hours');
+    });
+
+    test('stays the same range, and so the same cache entry, for the rest of the hour', () {
+      expect(
+        DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 14, 1)),
+        DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 14, 59)),
+      );
+      expect(
+        DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 14, 59)),
+        isNot(DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 15))),
+      );
+    });
+
+    test('a local time is counted from its UTC instant', () {
+      final DateTime local = DateTime.utc(2026, 12, 31, 23, 30).toLocal();
+
+      expect(DateRangeSel.last24h(local).v2DateRange, <String>['2026-12-31T00:00:00Z', '2026-12-31T23:59:59Z']);
+    });
+
+    test('a v1 server, which only takes whole days, is asked for today', () {
+      final DateRangeSel range = DateRangeSel.last24h(DateTime.utc(2026, 12, 9, 14));
+
+      expect(range.v1Period, 'day');
+      expect(range.v1Date, isNull);
+    });
+  });
+
   group('parseTimeLabel', () {
     // Format detection is purely string-shape based, not tied to the preset.
     const DateRangeSel range = DateRangeSel.d30();
@@ -171,6 +206,7 @@ void main() {
     });
 
     test('returns null for unknown or null input', () {
+      expect(DateRangeSel.fromShorthand(DateRangeSel.last24h(DateTime.now()).savedAs)!.isLast24h, isTrue);
       expect(DateRangeSel.fromShorthand('yesteryear'), isNull);
       expect(DateRangeSel.fromShorthand(null), isNull);
     });

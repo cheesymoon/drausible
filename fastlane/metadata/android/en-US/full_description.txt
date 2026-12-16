@@ -1,19 +1,30 @@
-Drausible shows your Plausible Analytics stats on your Android phone. Add the server, whether that
-is plausible.io cloud or a Community Edition one you run yourself on your hardware, add the sites
-you want to observe, and you get the dashboard without opening a browser.
+Drausible shows your Plausible Analytics stats on an Android phone. Add a server (plausible.io or
+a Community Edition one you host yourself), add the sites you want to watch, and the dashboard is
+there without a browser.
 
-No account, you issue the API key which you feed to the application.
-You need to add sites manually, as site listing is not a part of Community Edition API.
+The app has no account of its own. You create an API key in Plausible and paste it in.
+Sites are added by hand, because the Community Edition API can't list them.
 
 Stats per site:
 
 * Visitors, visits, pageviews, views per visit, bounce rate and average visit duration
-* Visitors over time chart, bucketed by the hour when you look at a single day
-* Top pages, sources, countries, devices with a switch between type, browser and OS
-* How many visitors are on the site right now, kept up to date while the screen is open
+* A chart of visitors over time, by the hour for today and for the last 24 hours
+* Pages: top, entry and exit pages, hostnames, and scroll depth and time on page for each page
+* Sources: channels, referrers, and UTM medium, source, campaign, content and term
+* Countries, and regions and cities if the server has a city database
+* Devices by type, browser or OS, down to the version
+* Goals, with visitors, conversions and conversion rate for each
+* The links, files and pages behind outbound link, file download and 404 goals
+* Custom properties, once you have typed in their names
+* The number of visitors on the site right now, updated while the screen is open
 
-A few things that matter if you self-host:
+Tap a row to filter the whole dashboard on it. Filters combine, so you can look at one country on
+mobile only, or at the entry pages of one campaign. Every report shows its top rows first and has
+the full list under "Show more". Data you imported into Plausible is counted too.
 
-* Servers too old for the v2 stats API will fall back to v1 automatically
-* Plain HTTP works too, as instances on a home network often run without TLS
-* Each server can go through its own SOCKS5 proxy, so a .onion address works with Orbot
+If you host Plausible yourself:
+
+* A server too old for the v2 stats API is read through v1 instead, with fewer reports
+* Plain HTTP works, after a warning, since servers on a home network often run without TLS
+* A self-signed certificate works once you have checked it and accepted it
+* Each server can have its own SOCKS5 proxy, so a .onion address works through Orbot

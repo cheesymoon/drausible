@@ -7,12 +7,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:drausible/src/api/api_exception.dart';
+import 'package:drausible/src/api/plausible_api.dart';
+import 'package:drausible/src/models/date_range.dart';
 import 'package:drausible/src/models/server.dart';
 import 'package:drausible/src/models/site.dart';
 import 'package:drausible/src/models/stats.dart';
 import 'package:drausible/src/providers/config_providers.dart';
 import 'package:drausible/src/providers/stats_providers.dart';
 import 'package:drausible/src/repositories/config_repository.dart';
+import 'package:drausible/src/repositories/stats_repository.dart';
 import 'package:drausible/src/ui/screens/site_list_screen.dart';
 
 class FakeKeyStore implements KeyStore {
@@ -30,6 +34,53 @@ class FakeKeyStore implements KeyStore {
   Future<void> delete(String key) async {
     values.remove(key);
   }
+}
+
+/// Answers for example.com only; every other site gets the server's 401.
+/// Holds every answer back until [gate] opens, then answers for any site.
+class _GatedApi extends _OneSiteApi {
+  _GatedApi(this.gate);
+
+  final Future<void> gate;
+
+  @override
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
+    await gate;
+    return AggregateStats(visitors: 0, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
+  }
+}
+
+class _OneSiteApi implements PlausibleApi {
+  @override
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
+    if (siteId != 'example.com') throw const UnauthorizedException();
+    return AggregateStats(visitors: 0, pageviews: 0, bounceRate: 0, visitDurationSeconds: 0);
+  }
+
+  @override
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async => <TimeseriesPoint>[];
+
+  @override
+  Future<BreakdownResult> breakdown(
+    String siteId,
+    DateRangeSel range,
+    BreakdownDimension dimension, {
+    int limit = 15,
+    int page = 1,
+    StatsFilters filters = StatsFilters.none,
+  }) async => BreakdownResult(rows: <BreakdownRow>[], hasMore: false);
 }
 
 final Server _server = Server(id: 'srv1', name: 'My server', baseUrl: Uri.parse('https://plausible.example.org'));
@@ -150,5 +201,99 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('example.com'), findsNothing);
+  });
+
+  testWidgets('adding a site the server does not have says so, and can still add it', (WidgetTester tester) async {
+    await _pump(tester, <Override>[
+      sitePreviewProvider(_previewArgs).overrideWith((Ref ref) async => (visitors: 5, points: <TimeseriesPoint>[])),
+      statsRepositoryProvider.overrideWithValue(
+        StatsRepository(
+          getApiKey: (String serverId) async => 'key',
+          apiFactory: (Server server, String apiKey) => _OneSiteApi(),
+        ),
+      ),
+    ]);
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Domain'), 'exampel.com');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('This server has no site called exampel.com'), findsOneWidget);
+    expect(find.text('exampel.com'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Add anyway'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('exampel.com'), findsOneWidget);
+  });
+
+  testWidgets('a check answered after Cancel adds nothing and leaves the list open', (WidgetTester tester) async {
+    final Completer<void> gate = Completer<void>();
+    await _pump(tester, <Override>[
+      sitePreviewProvider(_previewArgs).overrideWith((Ref ref) async => (visitors: 5, points: <TimeseriesPoint>[])),
+      statsRepositoryProvider.overrideWithValue(
+        StatsRepository(
+          getApiKey: (String serverId) async => 'key',
+          apiFactory: (Server server, String apiKey) => _GatedApi(gate.future),
+        ),
+      ),
+    ]);
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    final Finder domain = find.widgetWithText(TextFormField, 'Domain');
+    await tester.enterText(domain, 'other.example');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pump();
+
+    // The name can't change under a check that is already out.
+    expect(tester.widget<TextField>(find.descendant(of: domain, matching: find.byType(TextField))).readOnly, isTrue);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('example.com'), findsOneWidget);
+    expect(find.text('other.example'), findsNothing);
+  });
+
+  testWidgets('the site check goes to the server as stored now, not as the screen opened it', (
+    WidgetTester tester,
+  ) async {
+    final List<Uri> askedAt = <Uri>[];
+    await _pump(tester, <Override>[
+      sitePreviewProvider(_previewArgs).overrideWith((Ref ref) async => (visitors: 5, points: <TimeseriesPoint>[])),
+      statsRepositoryProvider.overrideWithValue(
+        StatsRepository(
+          getApiKey: (String serverId) async => 'key',
+          apiFactory: (Server server, String apiKey) {
+            askedAt.add(server.baseUrl);
+            return _OneSiteApi();
+          },
+        ),
+      ),
+    ]);
+    final ProviderContainer container = ProviderScope.containerOf(tester.element(find.byType(SiteListScreen)));
+    await container
+        .read(configProvider.notifier)
+        .updateServer(_server.copyWith(baseUrl: Uri.parse('https://stats.example.net')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    // A name the server turns down keeps the dialog open and adds no row, so
+    // no new preview asks anything: every request here is the check's.
+    await tester.enterText(find.widgetWithText(TextFormField, 'Domain'), 'exampel.com');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('This server has no site called exampel.com'), findsOneWidget);
+    expect(askedAt, isNotEmpty);
+    expect(askedAt, everyElement(Uri.parse('https://stats.example.net')));
   });
 }

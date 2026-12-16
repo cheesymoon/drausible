@@ -22,11 +22,25 @@ class PlausibleApiV2 implements PlausibleApi {
   final bool _isProxied;
 
   @override
-  Future<AggregateStats> aggregate(String siteId, DateRangeSel range) async {
-    final _QueryResponse response = await _query(<String, dynamic>{
+  Future<AggregateStats> aggregate(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
+    final List<String> names = <String>[
+      'visitors',
+      'visits',
+      'pageviews',
+      // The server refuses this one for a single page.
+      if (!filters.has('event:page')) 'views_per_visit',
+      'bounce_rate',
+      'visit_duration',
+    ];
+    final _QueryResponse response = await _query(range, <String, dynamic>{
       'site_id': siteId,
-      'metrics': const <String>['visitors', 'visits', 'pageviews', 'views_per_visit', 'bounce_rate', 'visit_duration'],
+      'metrics': names,
       'date_range': range.v2DateRange,
+      if (!filters.isEmpty) 'filters': filters.v2,
     });
     try {
       final List<dynamic> results = response.json['results'] as List<dynamic>;
@@ -34,13 +48,19 @@ class PlausibleApiV2 implements PlausibleApi {
       // Positional, in the order the metrics were requested. A range with no
       // traffic can report one as null, views/visit especially since it is a
       // ratio, and that is a zero rather than a broken response.
+      num? metric(String name) => _at(metrics, names.indexOf(name));
+      final dynamic meta = response.json['meta'];
       return AggregateStats(
-        visitors: _at(metrics, 0)?.toInt() ?? 0,
-        visits: _at(metrics, 1)?.toInt() ?? 0,
-        pageviews: _at(metrics, 2)?.toInt() ?? 0,
-        viewsPerVisit: _at(metrics, 3)?.toDouble() ?? 0,
-        bounceRate: _at(metrics, 4)?.toDouble() ?? 0,
-        visitDurationSeconds: _at(metrics, 5)?.toInt() ?? 0,
+        visitors: metric('visitors')?.toInt() ?? 0,
+        visits: metric('visits')?.toInt() ?? 0,
+        pageviews: metric('pageviews')?.toInt() ?? 0,
+        // Null only when it wasn't asked for, and then the card is left out.
+        viewsPerVisit: names.contains('views_per_visit') ? metric('views_per_visit')?.toDouble() ?? 0 : null,
+        bounceRate: metric('bounce_rate')?.toDouble() ?? 0,
+        visitDurationSeconds: metric('visit_duration')?.toInt() ?? 0,
+        // Only this reason. A site with nothing imported gives another, and
+        // that isn't something left out.
+        importsSkipped: meta is Map<String, dynamic> && meta['imports_skip_reason'] == 'unsupported_query',
       );
     } catch (_) {
       throw ServerException(response.statusCode);
@@ -49,17 +69,22 @@ class PlausibleApiV2 implements PlausibleApi {
 
   // Null for a short row or a null entry; the caller decides what that means.
   num? _at(List<dynamic> metrics, int index) {
-    if (index >= metrics.length) return null;
+    if (index < 0 || index >= metrics.length) return null;
     final dynamic value = metrics[index];
     return value is num ? value : null;
   }
 
   @override
-  Future<List<TimeseriesPoint>> timeseries(String siteId, DateRangeSel range) async {
-    final _QueryResponse response = await _query(<String, dynamic>{
+  Future<List<TimeseriesPoint>> timeseries(
+    String siteId,
+    DateRangeSel range, {
+    StatsFilters filters = StatsFilters.none,
+  }) async {
+    final _QueryResponse response = await _query(range, <String, dynamic>{
       'site_id': siteId,
       'metrics': const <String>['visitors'],
       'date_range': range.v2DateRange,
+      if (!filters.isEmpty) 'filters': filters.v2,
       'dimensions': <String>[range.timeDimension],
       'include': const <String, dynamic>{'time_labels': true},
     });
@@ -83,38 +108,106 @@ class PlausibleApiV2 implements PlausibleApi {
   }
 
   @override
-  Future<List<BreakdownRow>> breakdown(
+  Future<BreakdownResult> breakdown(
     String siteId,
     DateRangeSel range,
     BreakdownDimension dimension, {
     int limit = 15,
+    int page = 1,
+    StatsFilters filters = StatsFilters.none,
   }) async {
-    final _QueryResponse response = await _query(<String, dynamic>{
-      'site_id': siteId,
-      'metrics': const <String>['visitors'],
-      'date_range': range.v2DateRange,
-      'dimensions': <String>[dimension.v2Dimension],
-      'order_by': const <List<String>>[
-        <String>['visitors', 'desc'],
-      ],
-      'pagination': <String, dynamic>{'limit': limit},
-    });
+    final String? parent = dimension.parent;
+    final String? metric = dimension.metric;
+    final bool isGoal = dimension == BreakdownDimension.goal;
+    final List<String> dimensions = <String>[if (parent != null) parent, dimension.v2Dimension];
+    final _QueryResponse response;
     try {
-      final List<dynamic> results = response.json['results'] as List<dynamic>;
-      return <BreakdownRow>[
-        for (final dynamic row in results)
+      response = await _query(range, <String, dynamic>{
+        'site_id': siteId,
+        'metrics': <String>[
+          'visitors',
+          if (metric != null) metric,
+          if (isGoal) ...<String>['events', 'conversion_rate'],
+        ],
+        'date_range': range.v2DateRange,
+        'dimensions': dimensions,
+        if (!filters.isEmpty) 'filters': filters.v2,
+        // By name among equals. Without it rows with the same count can swap
+        // places between two requests, and a paged list would then show one
+        // twice and lose another. Goals go without: the server refuses to
+        // order by their name.
+        'order_by': <List<String>>[
+          const <String>['visitors', 'desc'],
+          if (!isGoal)
+            for (final String name in dimensions) <String>[name, 'asc'],
+        ],
+        'pagination': <String, dynamic>{'limit': limit, 'offset': (page - 1) * limit},
+      });
+    } on ServerException catch (e) {
+      // A 400 is the query itself being refused: a dimension or a metric this
+      // server's version doesn't know.
+      if (e.statusCode == 400) throw const UnsupportedReportException();
+      rethrow;
+    }
+    final List<BreakdownRow> rows = <BreakdownRow>[];
+    final List<dynamic> results;
+    try {
+      results = response.json['results'] as List<dynamic>;
+      for (final dynamic row in results) {
+        final List<dynamic> names = (row as Map<String, dynamic>)['dimensions'] as List<dynamic>;
+        // Visits without a UTM tag come back as one "(not set)" row, usually
+        // the biggest by far. The web dashboard leaves it out, and so does v1
+        // on current servers. Browser and OS keep theirs, since the web shows
+        // those.
+        // A server with no GeoIP database sends country as an empty string.
+        // Nothing to label those with, so they go and the rest of the report
+        // stays.
+        if (names.any((dynamic name) => name is! String || name.isEmpty)) continue;
+        if (names.last == '(not set)' && dimension.isUtm) continue;
+        final List<dynamic> metrics = row['metrics'] as List<dynamic>;
+        rows.add(
           BreakdownRow(
-            name: ((row as Map<String, dynamic>)['dimensions'] as List<dynamic>)[0] as String,
-            visitors: ((row['metrics'] as List<dynamic>)[0] as num).toInt(),
+            // A visit with no browser at all has no version either, and one
+            // "(not set)" says so.
+            name: names.toSet().join(' '),
+            parts: parent == null ? null : names.cast<String>(),
+            visitors: (metrics[0] as num).toInt(),
+            // Null for a page nobody scrolled or stayed on long enough to
+            // measure.
+            metric: metric == null ? null : metrics[1] as num?,
+            events: isGoal ? _at(metrics, 1)?.toInt() : null,
+            conversionRate: isGoal ? _at(metrics, 2)?.toDouble() : null,
           ),
-      ];
+        );
+      }
     } catch (_) {
       throw ServerException(response.statusCode);
     }
+    // Without a city database every visit lands in one nameless row, and that
+    // row is all the server ever sends for these two.
+    final bool isPlace = dimension == BreakdownDimension.region || dimension == BreakdownDimension.city;
+    // Under a filter it can just as well be a handful of visits the database
+    // couldn't place, and that is an empty list.
+    if (isPlace && filters.isEmpty && page == 1 && results.isNotEmpty && rows.isEmpty) {
+      throw const UnsupportedReportException();
+    }
+    final dynamic meta = response.json['meta'];
+    return BreakdownResult(
+      rows: rows,
+      hasMore: results.length >= limit,
+      importsSkipped: meta is Map<String, dynamic> && meta['imports_skip_reason'] == 'unsupported_query',
+    );
   }
 
-  Future<_QueryResponse> _query(Map<String, dynamic> body) async {
-    final http.Response response = await _send(body);
+  // Imported data (from Google Analytics or a CSV) only counts when a query
+  // asks for it, so every query does. Otherwise the numbers start at the day
+  // the site moved to Plausible. Except the last 24 hours: imports are whole
+  // days, and the two the window touches would count in full.
+  Future<_QueryResponse> _query(DateRangeSel range, Map<String, dynamic> body) async {
+    final http.Response response = await _send(<String, dynamic>{
+      ...body,
+      'include': <String, dynamic>{...?body['include'] as Map<String, dynamic>?, 'imports': !range.isLast24h},
+    });
     return _QueryResponse(response.statusCode, _decodeBody(response));
   }
 
